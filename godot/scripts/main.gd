@@ -1,18 +1,18 @@
 extends Control
 
-const SAVE_PATH := "user://cosmic_pulse_save.json"
+const SAVE_PATH := "user://skyclimb_save.json"
 const AUTOSAVE_INTERVAL_SEC := 10.0
-const MAX_ORB_DISPLAY := 24
 
 var _sim: Node
 var _audio: HarmonicAudio
 var _arena: ArenaView
 var _store_window: StoreWindow
+var _backdrop_mat: ShaderMaterial
 
 var _energy_label: Label
 var _eps_label: Label
-var _orbs_label: Label
-var _mode_label: Label
+var _alt_label: Label
+var _best_label: Label
 var _sound_button: Button
 var _reset_button: Button
 
@@ -39,7 +39,8 @@ func _ready() -> void:
 	_load_game()
 	_refresh_ui()
 	if _sim != null:
-		_arena.update_state(_sim.get_balls(), _sim.get_hud_snapshot(), 0.0)
+		_arena.update_state(_sim.get_hud_snapshot(), 0.0)
+	_sync_backdrop_uniforms()
 
 
 func get_sim() -> Node:
@@ -79,7 +80,7 @@ func _init_audio() -> void:
 
 
 func _build_ui() -> void:
-	# 1. Full-screen cosmic nebula shader backdrop
+	# 1. Full-screen altitude-reactive Vaporwave shader backdrop
 	var backdrop := ColorRect.new()
 	backdrop.name = "CosmicBackdrop"
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -87,9 +88,9 @@ func _build_ui() -> void:
 	backdrop.color = Color(0.043, 0.02, 0.125, 1.0)
 	var shader := load("res://shaders/cosmic_backdrop.gdshader") as Shader
 	if shader != null:
-		var mat := ShaderMaterial.new()
-		mat.shader = shader
-		backdrop.material = mat
+		_backdrop_mat = ShaderMaterial.new()
+		_backdrop_mat.shader = shader
+		backdrop.material = _backdrop_mat
 	add_child(backdrop)
 
 	# 2. Safe portrait margins container
@@ -113,12 +114,12 @@ func _build_ui() -> void:
 	var hud_panel := _build_hud_panel()
 	root_vbox.add_child(hud_panel)
 
-	# 4. Full-Height Portrait Playfield (ArenaView)
+	# 4. Full-Height SkyClimb Playfield (ArenaView)
 	_arena = ArenaView.new()
 	_arena.name = "ArenaView"
 	_arena.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_arena.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_arena.chamber_tapped.connect(_on_chamber_tapped)
+	_arena.playfield_tapped.connect(_on_playfield_tapped)
 	root_vbox.add_child(_arena)
 
 	# 5. Bottom Store Bar
@@ -158,7 +159,7 @@ func _build_hud_panel() -> PanelContainer:
 	vbox.add_child(header)
 
 	var title := Label.new()
-	title.text = "C O S M I C   P U L S E"
+	title.text = "S K Y   C L I M B"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title.add_theme_font_size_override("font_size", 19)
@@ -196,7 +197,7 @@ func _build_hud_panel() -> PanelContainer:
 	energy_caption.add_theme_color_override("font_color", Color(0.94, 0.68, 0.94, 0.78))
 	energy_box.add_child(energy_caption)
 
-	# Compact stats strip
+	# Compact stats strip: EpsLabel • AltLabel • BestLabel
 	var stats_row := HBoxContainer.new()
 	stats_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	stats_row.add_theme_constant_override("separation", 16)
@@ -211,32 +212,21 @@ func _build_hud_panel() -> PanelContainer:
 
 	stats_row.add_child(_make_stat_divider())
 
-	_orbs_label = Label.new()
-	_orbs_label.name = "OrbsLabel"
-	_orbs_label.text = "ORBS 1/%d" % MAX_ORB_DISPLAY
-	_orbs_label.add_theme_font_size_override("font_size", 21)
-	_orbs_label.add_theme_color_override("font_color", Color(1.0, 0.486, 0.898, 0.98))
-	stats_row.add_child(_orbs_label)
+	_alt_label = Label.new()
+	_alt_label.name = "AltLabel"
+	_alt_label.text = "ALT 0.0m"
+	_alt_label.add_theme_font_size_override("font_size", 21)
+	_alt_label.add_theme_color_override("font_color", Color(1.0, 0.66, 0.92, 0.98))
+	stats_row.add_child(_alt_label)
 
 	stats_row.add_child(_make_stat_divider())
 
-	var mode_pill := PanelContainer.new()
-	var mode_style := _make_glass_style(
-		Color(0.14, 0.05, 0.28, 0.88),
-		Color(0.22, 0.94, 1.0, 0.66),
-		10,
-		12,
-		4
-	)
-	mode_pill.add_theme_stylebox_override("panel", mode_style)
-	stats_row.add_child(mode_pill)
-
-	_mode_label = Label.new()
-	_mode_label.name = "ModeLabel"
-	_mode_label.text = "MANUAL"
-	_mode_label.add_theme_font_size_override("font_size", 15)
-	_mode_label.add_theme_color_override("font_color", Color(0.84, 0.98, 1.0, 0.98))
-	mode_pill.add_child(_mode_label)
+	_best_label = Label.new()
+	_best_label.name = "BestLabel"
+	_best_label.text = "BEST 0.0m"
+	_best_label.add_theme_font_size_override("font_size", 21)
+	_best_label.add_theme_color_override("font_color", Color.hex(0xFFD166FF))
+	stats_row.add_child(_best_label)
 
 	return panel
 
@@ -359,14 +349,14 @@ func _build_reset_overlay() -> Control:
 	modal.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "Reset Cosmic Chamber?"
+	title.text = "Reset SkyClimb?"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 32)
 	title.add_theme_color_override("font_color", Color(0.96, 0.96, 1.0, 1.0))
 	vbox.add_child(title)
 
 	var desc := Label.new()
-	desc.text = "All Energy, Orbs, Trampoline, Force Box, and Upgrades will return to initial state."
+	desc.text = "All Energy, Best Altitude, Trampoline, Thrusters, and Upgrades will return to initial state."
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.add_theme_font_size_override("font_size", 21)
@@ -462,23 +452,51 @@ func _process(delta: float) -> void:
 		return
 
 	var dt := minf(delta, 0.1)
-	var bounces: Array = _sim.step_sim(dt)
-	if not bounces.is_empty():
-		_arena.add_bounces(bounces)
-		for b in bounces:
-			var wall := int(b.get("wall", 0))
-			var norm_pos := float(b.get("y", 0.5)) if wall <= 1 else float(b.get("x", 0.5))
-			var speed_ratio := float(b.get("speed_ratio", 1.0))
+	var step_result: Dictionary = _sim.step_sim(dt)
+
+	var landings: Array = step_result.get("landings", [])
+	if not landings.is_empty():
+		_arena.add_landings(landings)
+		for landing in landings:
+			var speed := float(landing.get("impact_speed", 10.0))
+			var used_tramp := bool(landing.get("used_trampoline", false))
+			var norm_pos := 0.35 if used_tramp else 0.15
+			var speed_ratio := clampf(speed / 22.0, 0.4, 1.7)
 			_audio.play_bounce(norm_pos, speed_ratio)
 
+	var auto_pulses: Array = step_result.get("auto_pulses", [])
+	if not auto_pulses.is_empty():
+		for ap in auto_pulses:
+			_arena.add_pulse(ap)
+			if bool(ap.get("succeeded", false)):
+				_audio.play_tap()
+
+	var peaks: Array = step_result.get("peaks", [])
+	if not peaks.is_empty():
+		_arena.add_peaks(peaks)
+		for peak in peaks:
+			if bool(peak.get("is_new_record", false)):
+				_audio.play_upgrade()
+
 	var hud: Dictionary = _sim.get_hud_snapshot()
-	_arena.update_state(_sim.get_balls(), hud, dt)
+	_arena.update_state(hud, dt)
+	_sync_backdrop_uniforms()
 	_refresh_ui(hud)
 
 	_autosave_timer += dt
 	if _autosave_timer >= AUTOSAVE_INTERVAL_SEC:
 		_autosave_timer = 0.0
 		_save_game()
+
+
+func _sync_backdrop_uniforms() -> void:
+	if _backdrop_mat == null or _arena == null:
+		return
+	var cam_alt := _arena.get_camera_altitude()
+	var alt_norm := clampf(log(1.0 + cam_alt / 12.0) / 4.6, 0.0, 1.0)
+	var cam_scroll := fmod(cam_alt * 0.35, 10000.0)
+	_backdrop_mat.set_shader_parameter("altitude_norm", alt_norm)
+	_backdrop_mat.set_shader_parameter("camera_scroll", cam_scroll)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -494,19 +512,8 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_energy_label.text = energy_text
 
 	_eps_label.text = String(hud.get("eps_formatted", "+0.0/s"))
-	var ball_count := int(hud.get("ball_count", 1))
-	_orbs_label.text = "ORBS %d/%d" % [ball_count, MAX_ORB_DISPLAY]
-
-	var trampoline_level := int(hud.get("trampoline_level", 0))
-	var enclosure_level := int(hud.get("enclosure_level", 0))
-	if enclosure_level >= 2:
-		_mode_label.text = "FULL BOX"
-	elif enclosure_level == 1:
-		_mode_label.text = "CEILING"
-	elif trampoline_level >= 1:
-		_mode_label.text = "TRAMPOLINE"
-	else:
-		_mode_label.text = "MANUAL"
+	_alt_label.text = "ALT %s" % String(hud.get("altitude_formatted", "0.0m"))
+	_best_label.text = "BEST %s" % String(hud.get("best_altitude_formatted", "0.0m"))
 
 	var affordable_count := int(hud.get("affordable_count", 0))
 	if affordable_count != _last_affordable_count:
@@ -524,12 +531,13 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_store_window.update_store(hud, _sim.get_upgrades())
 
 
-func _on_chamber_tapped(norm_x: float, norm_y: float) -> void:
+func _on_playfield_tapped() -> void:
 	if _sim == null:
 		return
-	var shock: Dictionary = _sim.tap(norm_x, norm_y)
-	_arena.add_shockwave(shock)
-	_audio.play_tap()
+	var pulse: Dictionary = _sim.tap()
+	_arena.add_pulse(pulse)
+	if bool(pulse.get("succeeded", false)):
+		_audio.play_tap()
 	_refresh_ui()
 
 
@@ -539,7 +547,7 @@ func _on_upgrade_requested(upgrade_key: String) -> void:
 	if _sim.buy_upgrade(upgrade_key):
 		_audio.play_upgrade()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(_sim.get_balls(), hud, 0.0)
+		_arena.update_state(hud, 0.0)
 		_refresh_ui(hud)
 		_save_game()
 
@@ -564,7 +572,8 @@ func _on_reset_confirmed() -> void:
 		_sim.reset_sim()
 		_arena.clear_effects()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(_sim.get_balls(), hud, 0.0)
+		_arena.update_state(hud, 0.0)
+		_sync_backdrop_uniforms()
 		_refresh_ui(hud)
 		_save_game()
 

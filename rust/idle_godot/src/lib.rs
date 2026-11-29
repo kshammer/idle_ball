@@ -49,9 +49,7 @@ impl IdleSim {
     #[func]
     pub fn tap(&mut self) -> VarDictionary {
         let ev = self.sim.tap();
-        let mut dict = pulse_to_dict(&ev);
-        dict.set("is_auto", ev.is_auto);
-        dict
+        pulse_to_dict(&ev)
     }
 
     /// Attempts to purchase one level of the upgrade identified by `key`.
@@ -174,6 +172,7 @@ fn pulse_to_dict(pulse: &PulseEvent) -> VarDictionary {
         "altitude" => pulse.altitude,
         "energy_gained" => pulse.energy_gained,
         "energy_label" => format_gain_label(pulse.energy_gained).as_str(),
+        "is_auto" => pulse.is_auto,
         "charge_remaining" => pulse.charge_remaining,
         "succeeded" => pulse.succeeded,
     }
