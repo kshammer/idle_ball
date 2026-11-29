@@ -1,0 +1,10 @@
+# Local toolchain & build artifacts
+.tools/
+rust/target/
+
+# Godot generated files
+godot/.godot/
+godot/export_presets.cfg
+*.tmp
+*.log
+.DS_Store

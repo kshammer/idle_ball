@@ -1,0 +1,12 @@
+[package]
+name = "idle_godot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+godot.workspace = true
+idle_core = { path = "../idle_core" }
