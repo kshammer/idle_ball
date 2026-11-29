@@ -1,48 +1,45 @@
-//! Layer-1 upgrade definitions, scaling formulas, and rolling EPS tracking.
+//! Sky-climb upgrade definitions, scaling formulas, and rolling EPS tracking.
 
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::format::format_number;
+use crate::format::{format_altitude, format_number};
+use crate::physics::GRAVITY;
 
-/// Maximum number of `SpawnBall` purchases (1 initial + 23 spawned = 24 orbs).
-pub const MAX_SPAWN_BALL_LEVEL: u32 = 23;
-/// Maximum visual trampoline launch speed (chamber units/sec) before excess becomes multiplier.
-pub const MAX_TRAMPOLINE_LAUNCH_SPEED: f32 = 2.65;
-/// Maximum tap upward launch speed (chamber units/sec).
-pub const MAX_TAP_LAUNCH_SPEED: f32 = 2.15;
+/// Initial per-bounce Charge capacity before `PulseCharge` upgrades.
+pub const BASE_MAX_CHARGE: u32 = 4;
 
 const EPS_WINDOW_SECS: f64 = 5.0;
 
-/// Identifiers for all Layer-1 upgrades.
+/// Identifiers for all SkyClimb upgrades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UpgradeId {
     Trampoline,
-    BounceValue,
-    Enclosure,
-    SpawnBall,
-    TapPower,
+    TapThrust,
+    PulseCharge,
+    ImpactValue,
+    AutoPulse,
 }
 
 impl UpgradeId {
-    /// Ordered list of all Layer-1 upgrades.
+    /// Ordered list of all SkyClimb upgrades.
     pub const ALL: [UpgradeId; 5] = [
         UpgradeId::Trampoline,
-        UpgradeId::BounceValue,
-        UpgradeId::Enclosure,
-        UpgradeId::SpawnBall,
-        UpgradeId::TapPower,
+        UpgradeId::TapThrust,
+        UpgradeId::PulseCharge,
+        UpgradeId::ImpactValue,
+        UpgradeId::AutoPulse,
     ];
 
     /// Stable string key used for UI bindings and save keys.
     pub fn as_key(self) -> &'static str {
         match self {
             UpgradeId::Trampoline => "trampoline",
-            UpgradeId::BounceValue => "bounce_value",
-            UpgradeId::Enclosure => "enclosure",
-            UpgradeId::SpawnBall => "spawn_ball",
-            UpgradeId::TapPower => "tap_power",
+            UpgradeId::TapThrust => "tap_thrust",
+            UpgradeId::PulseCharge => "pulse_charge",
+            UpgradeId::ImpactValue => "impact_value",
+            UpgradeId::AutoPulse => "auto_pulse",
         }
     }
 
@@ -50,10 +47,10 @@ impl UpgradeId {
     pub fn from_key(key: &str) -> Option<UpgradeId> {
         match key {
             "trampoline" => Some(UpgradeId::Trampoline),
-            "bounce_value" => Some(UpgradeId::BounceValue),
-            "enclosure" => Some(UpgradeId::Enclosure),
-            "spawn_ball" => Some(UpgradeId::SpawnBall),
-            "tap_power" => Some(UpgradeId::TapPower),
+            "tap_thrust" => Some(UpgradeId::TapThrust),
+            "pulse_charge" => Some(UpgradeId::PulseCharge),
+            "impact_value" => Some(UpgradeId::ImpactValue),
+            "auto_pulse" => Some(UpgradeId::AutoPulse),
             _ => None,
         }
     }
@@ -61,11 +58,11 @@ impl UpgradeId {
     /// Display name for UI panels.
     pub fn name(self) -> &'static str {
         match self {
-            UpgradeId::Trampoline => "Trampoline",
-            UpgradeId::BounceValue => "Pulse Value",
-            UpgradeId::Enclosure => "Force Box",
-            UpgradeId::SpawnBall => "Spawn Orb",
-            UpgradeId::TapPower => "Tap Impulse",
+            UpgradeId::Trampoline => "Vapor Trampoline",
+            UpgradeId::TapThrust => "Pulse Thrust",
+            UpgradeId::PulseCharge => "Charge Cells",
+            UpgradeId::ImpactValue => "Impact Value",
+            UpgradeId::AutoPulse => "Auto-Thruster",
         }
     }
 
@@ -74,19 +71,27 @@ impl UpgradeId {
         match self {
             UpgradeId::Trampoline => {
                 if level == 0 {
-                    "Place an elastic trampoline underneath for perpetual auto-bouncing."
+                    "Place an elastic neon trampoline underneath for perpetual idle bouncing."
                 } else {
-                    "Stronger trampoline launch impulse and rebound energy."
+                    "Higher idle bounce baseline, momentum retention, and impact bonus."
                 }
             }
-            UpgradeId::BounceValue => "Increases base energy earned from every bounce and tap.",
-            UpgradeId::Enclosure => match level {
-                0 => "Adds a luminous ceiling above the trampoline for rapid rebounds.",
-                1 => "Seals left & right force walls for full 4-wall box ricochets.",
-                _ => "Tightens and supercharges the box for faster high-value impacts.",
-            },
-            UpgradeId::SpawnBall => "Adds another cosmic orb bouncing across the chamber.",
-            UpgradeId::TapPower => "Stronger upward tap launch and bonus active tap energy.",
+            UpgradeId::TapThrust => {
+                "Stronger upward launch velocity on every click and auto-thruster pulse."
+            }
+            UpgradeId::PulseCharge => {
+                "Increases max Charge per bounce so you can climb higher before dropping."
+            }
+            UpgradeId::ImpactValue => {
+                "Multiplies Energy earned when crashing back down from peak altitude."
+            }
+            UpgradeId::AutoPulse => {
+                if level == 0 {
+                    "Automatically fires mid-air Charge boosts while airborne for AFK climbing."
+                } else {
+                    "Fires mid-air Charge pulses faster while climbing automatically."
+                }
+            }
         }
     }
 
@@ -97,13 +102,7 @@ impl UpgradeId {
 
     /// Optional level cap for this upgrade.
     pub fn max_level(self) -> Option<u32> {
-        match self {
-            UpgradeId::SpawnBall => Some(MAX_SPAWN_BALL_LEVEL),
-            UpgradeId::Trampoline
-            | UpgradeId::BounceValue
-            | UpgradeId::Enclosure
-            | UpgradeId::TapPower => None,
-        }
+        None
     }
 }
 
@@ -128,32 +127,30 @@ pub struct UpgradeView {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UpgradeState {
     pub trampoline: u32,
-    pub bounce_value: u32,
-    pub enclosure: u32,
-    pub spawn_ball: u32,
-    pub tap_power: u32,
+    pub tap_thrust: u32,
+    pub pulse_charge: u32,
+    pub impact_value: u32,
+    pub auto_pulse: u32,
 }
 
 impl UpgradeState {
     pub fn level(self, id: UpgradeId) -> u32 {
         match id {
             UpgradeId::Trampoline => self.trampoline,
-            UpgradeId::BounceValue => self.bounce_value,
-            UpgradeId::Enclosure => self.enclosure,
-            UpgradeId::SpawnBall => self.spawn_ball,
-            UpgradeId::TapPower => self.tap_power,
+            UpgradeId::TapThrust => self.tap_thrust,
+            UpgradeId::PulseCharge => self.pulse_charge,
+            UpgradeId::ImpactValue => self.impact_value,
+            UpgradeId::AutoPulse => self.auto_pulse,
         }
     }
 
     pub fn increment(&mut self, id: UpgradeId) {
         match id {
             UpgradeId::Trampoline => self.trampoline = self.trampoline.saturating_add(1),
-            UpgradeId::BounceValue => self.bounce_value = self.bounce_value.saturating_add(1),
-            UpgradeId::Enclosure => self.enclosure = self.enclosure.saturating_add(1),
-            UpgradeId::SpawnBall => {
-                self.spawn_ball = self.spawn_ball.saturating_add(1).min(MAX_SPAWN_BALL_LEVEL);
-            }
-            UpgradeId::TapPower => self.tap_power = self.tap_power.saturating_add(1),
+            UpgradeId::TapThrust => self.tap_thrust = self.tap_thrust.saturating_add(1),
+            UpgradeId::PulseCharge => self.pulse_charge = self.pulse_charge.saturating_add(1),
+            UpgradeId::ImpactValue => self.impact_value = self.impact_value.saturating_add(1),
+            UpgradeId::AutoPulse => self.auto_pulse = self.auto_pulse.saturating_add(1),
         }
     }
 
@@ -164,9 +161,8 @@ impl UpgradeState {
     pub fn is_unlock(self, id: UpgradeId) -> bool {
         let level = self.level(id);
         match id {
-            UpgradeId::Trampoline => level == 0,
-            UpgradeId::Enclosure => level <= 1,
-            UpgradeId::BounceValue | UpgradeId::SpawnBall | UpgradeId::TapPower => false,
+            UpgradeId::Trampoline | UpgradeId::AutoPulse => level == 0,
+            UpgradeId::TapThrust | UpgradeId::PulseCharge | UpgradeId::ImpactValue => false,
         }
     }
 
@@ -174,15 +170,11 @@ impl UpgradeState {
         let level = self.level(id);
         let exp = level.min(i32::MAX as u32) as i32;
         match id {
-            UpgradeId::Trampoline => 10.0 * 1.75_f64.powi(exp),
-            UpgradeId::BounceValue => 15.0 * 1.55_f64.powi(exp),
-            UpgradeId::Enclosure => match level {
-                0 => 60.0,
-                1 => 160.0,
-                _ => 160.0 * 2.15_f64.powi((level - 1).min(i32::MAX as u32) as i32),
-            },
-            UpgradeId::SpawnBall => 35.0 * 2.10_f64.powi(exp),
-            UpgradeId::TapPower => 20.0 * 1.65_f64.powi(exp),
+            UpgradeId::Trampoline => 20.0 * 1.80_f64.powi(exp),
+            UpgradeId::TapThrust => 12.0 * 1.60_f64.powi(exp),
+            UpgradeId::PulseCharge => 15.0 * 1.68_f64.powi(exp),
+            UpgradeId::ImpactValue => 18.0 * 1.58_f64.powi(exp),
+            UpgradeId::AutoPulse => 55.0 * 1.95_f64.powi(exp),
         }
     }
 
@@ -194,65 +186,45 @@ impl UpgradeState {
         energy.is_finite() && cost.is_finite() && energy >= cost
     }
 
-    pub fn base_bounce_value(self) -> f64 {
-        let level = self.bounce_value;
-        let exp = level.min(i32::MAX as u32) as i32;
-        (1.0 + level as f64) * 1.25_f64.powi(exp)
-    }
-
-    pub fn trampoline_raw_speed(self) -> f64 {
+    pub fn trampoline_base_launch_speed(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
-        1.38 + 0.14 * (self.trampoline - 1) as f64
+        let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
+        16.0 * 1.18_f64.powi(exp)
     }
 
-    pub fn trampoline_launch_speed(self) -> f32 {
+    pub fn trampoline_retention(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
-        (self.trampoline_raw_speed() as f32).min(MAX_TRAMPOLINE_LAUNCH_SPEED)
+        (0.68 + 0.03 * (self.trampoline - 1) as f64).min(0.94)
     }
 
     pub fn trampoline_multiplier(self) -> f64 {
-        if self.trampoline == 0 {
-            return 1.0;
+        1.0 + 0.30 * (self.trampoline as f64)
+    }
+
+    pub fn tap_launch_speed(self) -> f64 {
+        let exp = self.tap_thrust.min(i32::MAX as u32) as i32;
+        14.5 * 1.16_f64.powi(exp)
+    }
+
+    pub fn max_charge(self) -> u32 {
+        BASE_MAX_CHARGE.saturating_add(self.pulse_charge)
+    }
+
+    pub fn impact_base_value(self) -> f64 {
+        let exp = self.impact_value.min(i32::MAX as u32) as i32;
+        (1.0 + self.impact_value as f64) * 1.28_f64.powi(exp)
+    }
+
+    pub fn auto_pulse_interval(self) -> f64 {
+        if self.auto_pulse == 0 {
+            return 0.0;
         }
-        let raw = self.trampoline_raw_speed();
-        let base_mult = 1.0 + 0.25 * (self.trampoline - 1) as f64;
-        let overdrive = (raw / f64::from(MAX_TRAMPOLINE_LAUNCH_SPEED)).max(1.0);
-        base_mult * overdrive
-    }
-
-    pub fn ceiling_y(self) -> Option<f32> {
-        if self.enclosure == 0 {
-            None
-        } else {
-            Some((0.34 + 0.015 * (self.enclosure.saturating_sub(2) as f32)).min(0.44))
-        }
-    }
-
-    pub fn has_side_walls(self) -> bool {
-        self.enclosure >= 2
-    }
-
-    pub fn enclosure_multiplier(self) -> f64 {
-        match self.enclosure {
-            0 => 1.0,
-            1 => 1.35,
-            level => {
-                let exp = (level - 2).min(i32::MAX as u32) as i32;
-                1.65 * 1.30_f64.powi(exp)
-            }
-        }
-    }
-
-    pub fn tap_energy(self) -> f64 {
-        self.base_bounce_value() * (1.0 + 0.85 * self.tap_power as f64)
-    }
-
-    pub fn tap_launch_speed(self) -> f32 {
-        (1.24 + 0.08 * self.tap_power as f32).min(MAX_TAP_LAUNCH_SPEED)
+        let exp = (self.auto_pulse - 1).min(i32::MAX as u32) as i32;
+        (0.62 / 1.18_f64.powi(exp)).max(0.08)
     }
 
     pub fn view(self, id: UpgradeId, energy: f64) -> UpgradeView {
@@ -273,26 +245,30 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock Auto-Bounce".to_string()
                 } else {
-                    format!("Auto • {:.2}x", self.trampoline_multiplier())
+                    let idle_v = self.trampoline_base_launch_speed();
+                    let idle_h = (idle_v * idle_v) / (2.0 * GRAVITY);
+                    let ret_pct = (self.trampoline_retention() * 100.0).round() as u32;
+                    format!("Idle {} • {ret_pct}% keep", format_altitude(idle_h))
                 }
             }
-            UpgradeId::BounceValue => {
-                format!("{} / bounce", format_number(self.base_bounce_value()))
+            UpgradeId::TapThrust => {
+                let v = self.tap_launch_speed();
+                let single_boost_height = (v * v) / (2.0 * GRAVITY);
+                format!("+{} / pulse", format_altitude(single_boost_height))
             }
-            UpgradeId::Enclosure => match level {
-                0 => "Unlock Ceiling".to_string(),
-                1 => "Unlock Full Box".to_string(),
-                _ => format!("Box • {:.2}x", self.enclosure_multiplier()),
-            },
-            UpgradeId::SpawnBall => {
-                format!(
-                    "{} / {} orbs",
-                    1 + self.spawn_ball,
-                    1 + MAX_SPAWN_BALL_LEVEL
-                )
+            UpgradeId::PulseCharge => {
+                format!("{} boosts / bounce", self.max_charge())
             }
-            UpgradeId::TapPower => {
-                format!("+{} / tap", format_number(self.tap_energy()))
+            UpgradeId::ImpactValue => {
+                format!("{}x impact", format_number(self.impact_base_value()))
+            }
+            UpgradeId::AutoPulse => {
+                if level == 0 {
+                    "Unlock AFK Climb".to_string()
+                } else {
+                    let rate = 1.0 / self.auto_pulse_interval();
+                    format!("{rate:.1} pulses/sec")
+                }
             }
         };
 

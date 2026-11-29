@@ -56,6 +56,41 @@ pub fn format_rate(value: f64) -> String {
     format!("{}/s", format_number(value))
 }
 
+/// Formats an altitude in meters into compact human-readable text.
+///
+/// Values `<= 0.0` or `NaN` format as `"0.0m"`.
+/// - `< 100.0`: 1 decimal place (`"14.6m"`)
+/// - `100.0..1_000.0`: rounded integer (`"245m"`)
+/// - `1_000.0..1_000_000.0`: kilometers with 2 decimals (`"1.45km"`)
+/// - `>= 1_000_000.0`: scaled suffix with `m` (`"2.50Mm"`)
+pub fn format_altitude(meters: f64) -> String {
+    if meters.is_nan() || meters <= 0.0 {
+        return "0.0m".to_string();
+    }
+    if meters.is_infinite() {
+        return "infm".to_string();
+    }
+    if meters < 100.0 {
+        let one_decimal = (meters * 10.0).round() / 10.0;
+        if one_decimal < 100.0 {
+            return format!("{one_decimal:.1}m");
+        }
+    }
+    if meters < 1_000.0 {
+        let rounded = meters.round();
+        if rounded < 1_000.0 {
+            return format!("{rounded:.0}m");
+        }
+    }
+    if meters < 1_000_000.0 {
+        let km = meters / 1_000.0;
+        if (km * 100.0).round() < 100_000.0 {
+            return format!("{km:.2}km");
+        }
+    }
+    format!("{}m", format_number(meters))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +129,20 @@ mod tests {
 
     fn assert_rate_eq(val: f64, expected: &str) {
         assert_eq!(format_rate(val), expected);
+    }
+
+    #[test]
+    fn format_altitude_handles_ranges_and_edge_cases() {
+        assert_eq!(format_altitude(0.0), "0.0m");
+        assert_eq!(format_altitude(-12.5), "0.0m");
+        assert_eq!(format_altitude(f64::NAN), "0.0m");
+        assert_eq!(format_altitude(f64::NEG_INFINITY), "0.0m");
+        assert_eq!(format_altitude(f64::INFINITY), "infm");
+        assert_eq!(format_altitude(14.6), "14.6m");
+        assert_eq!(format_altitude(99.9), "99.9m");
+        assert_eq!(format_altitude(100.0), "100m");
+        assert_eq!(format_altitude(420.0), "420m");
+        assert_eq!(format_altitude(1_450.0), "1.45km");
+        assert_eq!(format_altitude(2_500_000.0), "2.50Mm");
     }
 }

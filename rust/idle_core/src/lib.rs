@@ -5,21 +5,17 @@ pub mod format;
 pub mod physics;
 pub mod save;
 
-pub use economy::{UpgradeId, UpgradeView};
-pub use format::{format_number, format_rate};
+pub use economy::{BASE_MAX_CHARGE, UpgradeId, UpgradeView};
+pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
-    BALL_RADIUS, BOX_LEFT_X, BOX_RIGHT_X, BallState, BounceEvent, ChamberMode, FLOOR_Y, GRAVITY,
-    ShockwaveEvent, StepOutput, WallSide,
+    ChamberMode, GRAVITY, LandingEvent, OrbState, PeakEvent, PulseEvent, StepOutput,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
-use economy::{MAX_SPAWN_BALL_LEVEL, RollingEps, UpgradeState};
-use physics::{
-    TAP_SHOCKWAVE_RADIUS, VerticalStepParams, apply_vertical_tap, deterministic_sign,
-    initial_box_vx, spawn_extra_ball, spawn_initial_ball, step_vertical_bounce,
-};
+use economy::{RollingEps, UpgradeState};
+use physics::{SkyClimbParams, step_sky_climb};
 
-/// Pure-Rust simulation facade for the Cosmic Pulse vertical gravity-bounce idle game.
+/// Pure-Rust simulation facade for the Cosmic Pulse unlimited-sky vertical bounce idle game.
 #[derive(Debug, Clone)]
 pub struct Simulation {
     chamber_mode: ChamberMode,
@@ -27,31 +23,33 @@ pub struct Simulation {
     total_energy: f64,
     total_bounces: u64,
     upgrades: UpgradeState,
-    balls: Vec<BallState>,
+    orb: OrbState,
     eps: RollingEps,
     trampoline_flex: f32,
     trampoline_flex_vel: f32,
-    trampoline_hit_x: f32,
+    peak_emitted_this_arc: bool,
+    auto_pulse_cooldown: f64,
 }
 
 impl Simulation {
-    /// Creates a fresh simulation with one orb resting on the floor and zero currency/upgrades.
+    /// Creates a fresh simulation with the hero orb resting at `0.0m` and full base Charge.
     pub fn new() -> Self {
         Self {
-            chamber_mode: ChamberMode::VerticalBounce,
+            chamber_mode: ChamberMode::SkyClimb,
             energy: 0.0,
             total_energy: 0.0,
             total_bounces: 0,
             upgrades: UpgradeState::default(),
-            balls: vec![spawn_initial_ball()],
+            orb: OrbState::default(),
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
-            trampoline_hit_x: 0.5,
+            peak_emitted_this_arc: false,
+            auto_pulse_cooldown: 0.0,
         }
     }
 
-    /// Advances physics, trampoline spring, and rolling energy/sec tracking by `dt` seconds.
+    /// Advances physics, auto-thruster pulses, trampoline spring, and rolling EPS by `dt` seconds.
     ///
     /// Non-finite or non-positive `dt` is ignored; values above `0.1` are clamped.
     pub fn step(&mut self, dt: f32) -> StepOutput {
@@ -61,55 +59,86 @@ impl Simulation {
         let dt = dt.clamp(0.0, 0.1);
         self.eps.advance(dt);
 
-        let params = VerticalStepParams {
+        let mut auto_pulses = Vec::new();
+        if self.upgrades.auto_pulse >= 1 {
+            self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
+            if self.auto_pulse_cooldown <= 0.0 && self.orb.charge >= 1.0 {
+                auto_pulses.push(self.fire_pulse(true));
+                self.auto_pulse_cooldown = self.upgrades.auto_pulse_interval();
+            }
+        }
+
+        let params = SkyClimbParams {
             trampoline_level: self.upgrades.trampoline,
-            trampoline_launch_speed: self.upgrades.trampoline_launch_speed(),
+            trampoline_base_launch_speed: self.upgrades.trampoline_base_launch_speed(),
+            trampoline_retention: self.upgrades.trampoline_retention(),
             trampoline_multiplier: self.upgrades.trampoline_multiplier(),
-            base_bounce_value: self.upgrades.base_bounce_value(),
-            ceiling_y: self.upgrades.ceiling_y(),
-            has_side_walls: self.upgrades.has_side_walls(),
-            enclosure_multiplier: self.upgrades.enclosure_multiplier(),
+            impact_base_value: self.upgrades.impact_base_value(),
         };
 
-        let bounces = match self.chamber_mode {
-            ChamberMode::VerticalBounce => step_vertical_bounce(
-                &mut self.balls,
+        let (landings, peaks) = match self.chamber_mode {
+            ChamberMode::SkyClimb => step_sky_climb(
+                &mut self.orb,
                 dt,
                 params,
+                &mut self.peak_emitted_this_arc,
                 &mut self.trampoline_flex,
                 &mut self.trampoline_flex_vel,
-                &mut self.trampoline_hit_x,
             ),
         };
 
-        for bounce in &bounces {
-            self.energy += bounce.energy_gained;
-            self.total_energy += bounce.energy_gained;
+        for landing in &landings {
+            self.energy += landing.energy_gained;
+            self.total_energy += landing.energy_gained;
             self.total_bounces = self.total_bounces.saturating_add(1);
-            self.eps.record(bounce.energy_gained);
+            self.eps.record(landing.energy_gained);
         }
 
-        StepOutput { bounces }
+        StepOutput {
+            landings,
+            peaks,
+            auto_pulses,
+        }
     }
 
-    /// Launches all orbs upward and awards tap energy at normalized `(x, y)` coordinates.
-    pub fn tap(&mut self, x: f32, y: f32) -> ShockwaveEvent {
-        let tap_launch_speed = self.upgrades.tap_launch_speed();
-        let has_side_walls = self.upgrades.has_side_walls();
-        let energy_gained = self.upgrades.tap_energy();
+    /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
+    pub fn tap(&mut self) -> PulseEvent {
+        if self.orb.charge < 1.0 {
+            return PulseEvent {
+                altitude: self.orb.altitude,
+                energy_gained: 0.0,
+                is_auto: false,
+                charge_remaining: self.orb.charge,
+                succeeded: false,
+            };
+        }
+        self.fire_pulse(false)
+    }
 
-        let (tap_x, tap_y) =
-            apply_vertical_tap(&mut self.balls, x, y, tap_launch_speed, has_side_walls);
+    fn fire_pulse(&mut self, is_auto: bool) -> PulseEvent {
+        self.orb.charge = (self.orb.charge - 1.0).max(0.0);
+        let thrust = self.upgrades.tap_launch_speed();
+        if self.orb.velocity_y <= 0.0 {
+            self.orb.velocity_y = thrust;
+        } else {
+            self.orb.velocity_y += thrust * 0.68;
+        }
 
-        self.energy += energy_gained;
-        self.total_energy += energy_gained;
-        self.eps.record(energy_gained);
+        let pulse_energy = (self.upgrades.impact_base_value() * 0.25).max(0.25);
+        self.energy += pulse_energy;
+        self.total_energy += pulse_energy;
+        self.eps.record(pulse_energy);
 
-        ShockwaveEvent {
-            x: tap_x,
-            y: tap_y,
-            radius: TAP_SHOCKWAVE_RADIUS,
-            energy_gained,
+        self.orb.flash = 0.9;
+        self.orb.boost = (self.orb.boost + 0.65).min(1.5);
+        self.peak_emitted_this_arc = false;
+
+        PulseEvent {
+            altitude: self.orb.altitude,
+            energy_gained: pulse_energy,
+            is_auto,
+            charge_remaining: self.orb.charge,
+            succeeded: true,
         }
     }
 
@@ -126,61 +155,25 @@ impl Simulation {
 
         match id {
             UpgradeId::Trampoline => {
-                if old_level == 0 {
-                    let launch_speed = self.upgrades.trampoline_launch_speed();
-                    let floor_rest_y = FLOOR_Y - BALL_RADIUS;
-                    for ball in &mut self.balls {
-                        if (ball.y - floor_rest_y).abs() < 1e-3 && ball.vy >= -1e-4 {
-                            ball.vy = -launch_speed;
-                            ball.flash = 1.0;
-                        }
-                    }
-                    self.trampoline_flex_vel = (self.trampoline_flex_vel + 6.5).min(24.0);
+                if old_level == 0 && self.orb.altitude <= 0.0 && self.orb.velocity_y <= 0.0 {
+                    self.orb.velocity_y = self.upgrades.trampoline_base_launch_speed();
+                    self.orb.flash = 1.0;
+                    self.trampoline_flex_vel += 6.5;
                 }
             }
-            UpgradeId::Enclosure => {
-                if old_level == 1 {
-                    for ball in &mut self.balls {
-                        if ball.vx.abs() < 0.18 {
-                            ball.vx = initial_box_vx(ball.id, deterministic_sign(ball.id));
-                        }
-                    }
-                }
+            UpgradeId::PulseCharge => {
+                self.orb.max_charge = self.upgrades.max_charge();
+                self.orb.charge = (self.orb.charge + 1.0).min(self.orb.max_charge as f64);
             }
-            UpgradeId::SpawnBall => {
-                let idx = self.balls.len() as u32;
-                self.balls.push(spawn_extra_ball(
-                    idx,
-                    self.upgrades.trampoline,
-                    self.upgrades.trampoline_launch_speed(),
-                    self.upgrades.has_side_walls(),
-                ));
-            }
-            UpgradeId::BounceValue | UpgradeId::TapPower => {}
+            UpgradeId::TapThrust | UpgradeId::ImpactValue | UpgradeId::AutoPulse => {}
         }
 
         true
     }
 
-    /// Returns UI snapshots for all Layer-1 upgrades in canonical order.
-    pub fn upgrades(&self) -> Vec<UpgradeView> {
-        UpgradeId::ALL
-            .iter()
-            .map(|&id| self.upgrades.view(id, self.energy))
-            .collect()
-    }
-
-    /// Number of upgrades currently affordable and not maxed.
-    pub fn affordable_upgrade_count(&self) -> u32 {
-        UpgradeId::ALL
-            .iter()
-            .filter(|&&id| self.upgrades.can_afford(id, self.energy))
-            .count() as u32
-    }
-
-    /// Returns the current slice of simulated balls.
-    pub fn balls(&self) -> &[BallState] {
-        &self.balls
+    /// Returns the current state of the hero orb.
+    pub fn orb(&self) -> &OrbState {
+        &self.orb
     }
 
     /// Current spendable energy.
@@ -193,7 +186,7 @@ impl Simulation {
         self.total_energy
     }
 
-    /// Lifetime wall/floor/trampoline bounces recorded.
+    /// Lifetime landings recorded.
     pub fn total_bounces(&self) -> u64 {
         self.total_bounces
     }
@@ -208,12 +201,7 @@ impl Simulation {
         self.chamber_mode
     }
 
-    /// Base energy awarded per bounce.
-    pub fn bounce_value(&self) -> f64 {
-        self.upgrades.base_bounce_value()
-    }
-
-    /// Current Trampoline upgrade level.
+    /// Current Vapor Trampoline upgrade level.
     pub fn trampoline_level(&self) -> u32 {
         self.upgrades.trampoline
     }
@@ -223,39 +211,25 @@ impl Simulation {
         self.trampoline_flex
     }
 
-    /// Normalized X coordinate in `[BOX_LEFT_X, BOX_RIGHT_X]` of the latest trampoline impact.
-    pub fn trampoline_hit_x(&self) -> f32 {
-        self.trampoline_hit_x
+    /// Current Auto-Thruster upgrade level.
+    pub fn auto_pulse_level(&self) -> u32 {
+        self.upgrades.auto_pulse
     }
 
-    /// Current Force Box (`Enclosure`) upgrade level.
-    pub fn enclosure_level(&self) -> u32 {
-        self.upgrades.enclosure
+    /// Number of upgrades currently affordable and not maxed.
+    pub fn affordable_upgrade_count(&self) -> u32 {
+        UpgradeId::ALL
+            .iter()
+            .filter(|&&id| self.upgrades.can_afford(id, self.energy))
+            .count() as u32
     }
 
-    /// Normalized Y coordinate of the Force Box ceiling, if unlocked.
-    pub fn ceiling_y(&self) -> Option<f32> {
-        self.upgrades.ceiling_y()
-    }
-
-    /// Whether the Force Box left and right side walls are active.
-    pub fn has_side_walls(&self) -> bool {
-        self.upgrades.has_side_walls()
-    }
-
-    /// Normalized floor / trampoline Y coordinate (`FLOOR_Y`).
-    pub fn floor_y(&self) -> f32 {
-        FLOOR_Y
-    }
-
-    /// Normalized left Force Box wall X coordinate (`BOX_LEFT_X`).
-    pub fn box_left_x(&self) -> f32 {
-        BOX_LEFT_X
-    }
-
-    /// Normalized right Force Box wall X coordinate (`BOX_RIGHT_X`).
-    pub fn box_right_x(&self) -> f32 {
-        BOX_RIGHT_X
+    /// Returns UI snapshots for all upgrades in canonical order.
+    pub fn upgrades(&self) -> Vec<UpgradeView> {
+        UpgradeId::ALL
+            .iter()
+            .map(|&id| self.upgrades.view(id, self.energy))
+            .collect()
     }
 
     /// Serializes persistent state into versioned JSON.
@@ -266,11 +240,12 @@ impl Simulation {
             energy: self.energy,
             total_energy: self.total_energy,
             total_bounces: self.total_bounces,
+            best_altitude: self.orb.best_altitude,
             trampoline: self.upgrades.trampoline,
-            bounce_value: self.upgrades.bounce_value,
-            enclosure: self.upgrades.enclosure,
-            spawn_ball: self.upgrades.spawn_ball,
-            tap_power: self.upgrades.tap_power,
+            tap_thrust: self.upgrades.tap_thrust,
+            pulse_charge: self.upgrades.pulse_charge,
+            impact_value: self.upgrades.impact_value,
+            auto_pulse: self.upgrades.auto_pulse,
         };
         payload.to_json()
     }
@@ -280,34 +255,18 @@ impl Simulation {
         let data = SaveData::from_json(json)?;
         let upgrades = UpgradeState {
             trampoline: data.trampoline,
-            bounce_value: data.bounce_value,
-            enclosure: data.enclosure,
-            spawn_ball: data.spawn_ball.min(MAX_SPAWN_BALL_LEVEL),
-            tap_power: data.tap_power,
+            tap_thrust: data.tap_thrust,
+            pulse_charge: data.pulse_charge,
+            impact_value: data.impact_value,
+            auto_pulse: data.auto_pulse,
         };
 
-        let ball_count = 1 + upgrades.spawn_ball;
-        let trampoline_level = upgrades.trampoline;
-        let launch_speed = upgrades.trampoline_launch_speed();
-        let has_side_walls = upgrades.has_side_walls();
-
-        let mut balls = Vec::with_capacity(ball_count as usize);
-        let mut first = spawn_initial_ball();
-        if trampoline_level >= 1 {
-            first.vy = -launch_speed;
-        }
-        if has_side_walls {
-            first.vx = initial_box_vx(0, deterministic_sign(0));
-        }
-        balls.push(first);
-        for idx in 1..ball_count {
-            balls.push(spawn_extra_ball(
-                idx,
-                trampoline_level,
-                launch_speed,
-                has_side_walls,
-            ));
-        }
+        let max_charge = upgrades.max_charge();
+        let velocity_y = if upgrades.trampoline >= 1 {
+            upgrades.trampoline_base_launch_speed()
+        } else {
+            0.0
+        };
 
         Ok(Self {
             chamber_mode: data.chamber_mode,
@@ -315,11 +274,21 @@ impl Simulation {
             total_energy: data.total_energy,
             total_bounces: data.total_bounces,
             upgrades,
-            balls,
+            orb: OrbState {
+                altitude: 0.0,
+                velocity_y,
+                charge: max_charge as f64,
+                max_charge,
+                current_peak: 0.0,
+                best_altitude: data.best_altitude,
+                flash: 0.0,
+                boost: 0.0,
+            },
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
-            trampoline_hit_x: 0.5,
+            peak_emitted_this_arc: false,
+            auto_pulse_cooldown: 0.0,
         })
     }
 
@@ -352,393 +321,390 @@ mod tests {
     #[test]
     fn initial_state_and_idle_rest_without_taps() {
         let mut sim = Simulation::default();
-        assert_eq!(sim.chamber_mode(), ChamberMode::VerticalBounce);
+        assert_eq!(sim.chamber_mode(), ChamberMode::SkyClimb);
         assert_eq!(sim.energy(), 0.0);
         assert_eq!(sim.total_energy(), 0.0);
         assert_eq!(sim.total_bounces(), 0);
         assert_eq!(sim.energy_per_sec(), 0.0);
-        assert_eq!(sim.bounce_value(), 1.0);
         assert_eq!(sim.trampoline_level(), 0);
         assert_eq!(sim.trampoline_flex(), 0.0);
-        assert!((sim.trampoline_hit_x() - 0.5).abs() < 1e-6);
-        assert_eq!(sim.enclosure_level(), 0);
-        assert_eq!(sim.ceiling_y(), None);
-        assert!(!sim.has_side_walls());
+        assert_eq!(sim.auto_pulse_level(), 0);
         assert_eq!(sim.affordable_upgrade_count(), 0);
-        assert!((sim.floor_y() - FLOOR_Y).abs() < 1e-6);
-        assert!((sim.box_left_x() - BOX_LEFT_X).abs() < 1e-6);
-        assert!((sim.box_right_x() - BOX_RIGHT_X).abs() < 1e-6);
 
-        let balls = sim.balls();
-        assert_eq!(balls.len(), 1);
-        assert_eq!(balls[0].id, 0);
-        assert!((balls[0].x - 0.5).abs() < 1e-6);
-        assert!((balls[0].y - (FLOOR_Y - BALL_RADIUS)).abs() < 1e-6);
-        assert_eq!(balls[0].vx, 0.0);
-        assert_eq!(balls[0].vy, 0.0);
-        assert!((balls[0].radius - BALL_RADIUS).abs() < 1e-6);
-
-        assert_eq!(WallSide::Left.as_u8(), 0);
-        assert_eq!(WallSide::Right.as_u8(), 1);
-        assert_eq!(WallSide::Top.as_u8(), 2);
-        assert_eq!(WallSide::Bottom.as_u8(), 3);
+        let orb = sim.orb();
+        assert_eq!(orb.altitude, 0.0);
+        assert_eq!(orb.velocity_y, 0.0);
+        assert_eq!(orb.charge, 4.0);
+        assert_eq!(orb.max_charge, BASE_MAX_CHARGE);
+        assert_eq!(orb.current_peak, 0.0);
+        assert_eq!(orb.best_altitude, 0.0);
 
         for id in UpgradeId::ALL {
             assert_eq!(UpgradeId::from_key(id.as_key()), Some(id));
         }
         assert_eq!(UpgradeId::from_key("unknown"), None);
-        assert_eq!(UpgradeId::from_key("kinetic_speed"), None);
-        assert_eq!(UpgradeId::from_key("harmonic_tap"), None);
+        assert_eq!(UpgradeId::from_key("enclosure"), None);
+        assert_eq!(UpgradeId::from_key("spawn_ball"), None);
 
-        // Stepping 5s with no taps produces 0 bounces and 0 energy.
+        // Stepping 5s without taps produces 0 landings and 0 energy.
         for _ in 0..300 {
             let out = sim.step(1.0 / 60.0);
-            assert!(out.bounces.is_empty());
+            assert!(out.landings.is_empty());
+            assert!(out.peaks.is_empty());
+            assert!(out.auto_pulses.is_empty());
         }
         assert_eq!(sim.total_bounces(), 0);
         assert_eq!(sim.energy(), 0.0);
-        assert_eq!(sim.balls()[0].vx, 0.0);
-        assert_eq!(sim.balls()[0].vy, 0.0);
-        assert!((sim.balls()[0].y - (FLOOR_Y - BALL_RADIUS)).abs() < 1e-6);
+        assert_eq!(sim.orb().altitude, 0.0);
+        assert_eq!(sim.orb().velocity_y, 0.0);
 
         // Ignores NaN / negative dt without mutating state.
-        let before = sim.balls()[0];
-        assert!(sim.step(f32::NAN).bounces.is_empty());
-        assert!(sim.step(-0.5).bounces.is_empty());
-        assert_eq!(sim.balls()[0], before);
+        let before = *sim.orb();
+        assert_eq!(sim.step(f32::NAN), StepOutput::default());
+        assert_eq!(sim.step(-0.5), StepOutput::default());
+        assert_eq!(*sim.orb(), before);
     }
 
     #[test]
-    fn manual_tap_arcs_under_gravity_bounces_on_floor_and_settles() {
+    fn per_bounce_charge_limit_and_fifth_tap_rejected() {
         let mut sim = Simulation::new();
-        let shock = sim.tap(2.0, -1.0);
-        assert_eq!(shock.x, 1.0);
-        assert_eq!(shock.y, 0.0);
-        assert!((shock.radius - 0.22).abs() < 1e-6);
-        assert!((shock.energy_gained - 1.0).abs() < 1e-9);
-        assert!((sim.energy() - 1.0).abs() < 1e-9);
 
-        // Orb is launched upward with negative vy and boosted flash.
-        assert!((sim.balls()[0].vy - (-1.24)).abs() < 1e-6);
-        assert!((sim.balls()[0].flash - 0.85).abs() < 1e-6);
+        let p1 = sim.tap();
+        assert!(p1.succeeded);
+        assert!(!p1.is_auto);
+        assert_eq!(p1.charge_remaining, 3.0);
+        assert!((p1.energy_gained - 0.25).abs() < 1e-9);
+        let vy1 = sim.orb().velocity_y;
+        assert!((vy1 - 14.5).abs() < 1e-9);
 
-        let mut min_y = sim.balls()[0].y;
-        let mut floor_bounces = 0usize;
-        for _ in 0..300 {
+        let p2 = sim.tap();
+        assert!(p2.succeeded);
+        assert_eq!(p2.charge_remaining, 2.0);
+        let vy2 = sim.orb().velocity_y;
+        assert!(vy2 > vy1);
+
+        sim.step(1.0 / 60.0);
+        let p3 = sim.tap();
+        assert!(p3.succeeded);
+        assert_eq!(p3.charge_remaining, 1.0);
+        let vy3 = sim.orb().velocity_y;
+        assert!(vy3 > vy2 - GRAVITY * (1.0 / 60.0));
+
+        let p4 = sim.tap();
+        assert!(p4.succeeded);
+        assert_eq!(p4.charge_remaining, 0.0);
+        let vy4 = sim.orb().velocity_y;
+        assert!(vy4 > vy3);
+
+        let energy_after_4 = sim.energy();
+        // 5th tap while airborne must fail and not boost or grant energy.
+        let p5 = sim.tap();
+        assert!(!p5.succeeded);
+        assert_eq!(p5.energy_gained, 0.0);
+        assert_eq!(p5.charge_remaining, 0.0);
+        assert_eq!(sim.orb().velocity_y, vy4);
+        assert_eq!(sim.energy(), energy_after_4);
+    }
+
+    #[test]
+    fn apex_landing_payout_charge_refill_and_settle() {
+        let mut sim = Simulation::new();
+        for _ in 0..4 {
+            assert!(sim.tap().succeeded);
+        }
+        let pulse_energy = sim.energy();
+        assert!((pulse_energy - 1.0).abs() < 1e-9);
+
+        let mut peaks = Vec::new();
+        let mut landings = Vec::new();
+        for _ in 0..400 {
             let out = sim.step(1.0 / 60.0);
-            min_y = min_y.min(sim.balls()[0].y);
-            for b in &out.bounces {
-                assert_eq!(b.wall, WallSide::Bottom);
-                assert!((b.energy_gained - 1.0).abs() < 1e-9);
-                floor_bounces += 1;
-            }
+            peaks.extend(out.peaks);
+            landings.extend(out.landings);
         }
 
-        // Orb rose significantly upward, bounced at least twice, and settled back to rest.
-        assert!(min_y < 0.5);
-        assert!(floor_bounces >= 2);
-        assert_eq!(sim.total_bounces(), floor_bounces as u64);
-        assert!((sim.energy() - (1.0 + floor_bounces as f64)).abs() < 1e-9);
-        let settled = sim.balls()[0];
-        assert!((settled.y - (FLOOR_Y - BALL_RADIUS)).abs() < 1e-5);
-        assert_eq!(settled.vy, 0.0);
+        assert_eq!(peaks.len(), 1);
+        assert!(peaks[0].is_new_record);
+        assert!(peaks[0].altitude > 30.0);
+
+        assert_eq!(landings.len(), 1);
+        assert!(!landings[0].used_trampoline);
+        assert!((landings[0].peak_altitude - peaks[0].altitude).abs() < 1e-6);
+        assert!(landings[0].impact_speed > 35.0);
+
+        let expected_factor = (landings[0].peak_altitude / 2.5).max(0.4).powf(1.32);
+        assert!((landings[0].energy_gained - expected_factor).abs() < 1e-9);
+        assert!((sim.energy() - (pulse_energy + landings[0].energy_gained)).abs() < 1e-9);
+
+        // Charge refills to max_charge and orb settles cleanly at 0.0m.
+        assert_eq!(sim.total_bounces(), 1);
+        assert_eq!(sim.orb().charge, sim.orb().max_charge as f64);
+        assert_eq!(sim.orb().altitude, 0.0);
+        assert_eq!(sim.orb().velocity_y, 0.0);
+        assert_eq!(sim.orb().current_peak, 0.0);
+        assert!((sim.orb().best_altitude - peaks[0].altitude).abs() < 1e-9);
     }
 
     #[test]
-    fn trampoline_unlock_launches_orb_and_produces_perpetual_bounces_and_flex() {
-        let mut sim = Simulation::new();
-        seed_energy(&mut sim, 10.0);
+    fn higher_peak_earns_superlinear_energy_per_meter() {
+        let run_taps = |taps: usize| -> (f64, f64, f64) {
+            let mut sim = Simulation::new();
+            for _ in 0..taps {
+                assert!(sim.tap().succeeded);
+            }
+            let mut landing = None;
+            for _ in 0..400 {
+                let out = sim.step(1.0 / 60.0);
+                if let Some(ev) = out.landings.first() {
+                    landing = Some(*ev);
+                }
+            }
+            let ev = landing.expect("orb should land");
+            (ev.peak_altitude, ev.energy_gained, sim.energy())
+        };
 
-        let views_before = sim.upgrades();
-        let tramp_before = views_before
-            .iter()
+        let (peak1, land_e1, total_e1) = run_taps(1);
+        let (peak4, land_e4, total_e4) = run_taps(4);
+
+        assert!(peak4 > peak1 * 5.0);
+        assert!(
+            land_e4 / peak4 > land_e1 / peak1,
+            "expected super-linear landing energy per meter: 4-tap={} vs 1-tap={}",
+            land_e4 / peak4,
+            land_e1 / peak1
+        );
+        assert!(
+            total_e4 / peak4 > total_e1 / peak1,
+            "expected super-linear total energy per meter: 4-tap={} vs 1-tap={}",
+            total_e4 / peak4,
+            total_e1 / peak1
+        );
+    }
+
+    #[test]
+    fn trampoline_unlock_launches_bounces_perpetually_flexes_and_retains_momentum() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 20.0);
+
+        let tramp_v0 = sim
+            .upgrades()
+            .into_iter()
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
-        assert!(tramp_before.is_unlock);
-        assert_eq!(tramp_before.effect_label, "Unlock Auto-Bounce");
-        assert!(tramp_before.can_afford);
+        assert!(tramp_v0.is_unlock);
+        assert_eq!(tramp_v0.effect_label, "Unlock Auto-Bounce");
+        assert!(tramp_v0.can_afford);
 
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert_eq!(sim.trampoline_level(), 1);
-        assert!(sim.balls()[0].vy < -1.3);
+        assert!((sim.orb().velocity_y - 16.0).abs() < 1e-9);
 
-        let views_after = sim.upgrades();
-        let tramp_after = views_after
-            .iter()
+        let tramp_v1 = sim
+            .upgrades()
+            .into_iter()
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
-        assert!(!tramp_after.is_unlock);
-        assert_eq!(tramp_after.effect_label, "Auto • 1.00x");
+        assert!(!tramp_v1.is_unlock);
+        assert_eq!(tramp_v1.effect_label, "Idle 4.6m • 68% keep");
 
-        // Run 15+ seconds (960 frames @ 60Hz = 16s) with zero manual taps.
+        // Run 16s with zero manual taps: perpetual bounces + spring flex activity.
         let mut saw_positive_flex = false;
-        let mut saw_negative_rebound_flex = false;
-        let mut bottom_bounces = 0usize;
+        let mut saw_negative_flex = false;
+        let mut landings = Vec::new();
         for _ in 0..960 {
             let out = sim.step(1.0 / 60.0);
-            for b in &out.bounces {
-                assert_eq!(b.wall, WallSide::Bottom);
-                bottom_bounces += 1;
+            for l in out.landings {
+                assert!(l.used_trampoline);
+                landings.push(l);
             }
             let flex = sim.trampoline_flex();
             if flex > 0.05 {
                 saw_positive_flex = true;
             }
             if flex < -0.001 {
-                saw_negative_rebound_flex = true;
+                saw_negative_flex = true;
             }
-            assert!(flex.abs() <= 1.2);
         }
-
-        assert!(
-            bottom_bounces >= 10,
-            "expected continuous auto-bounces over 16s, got {bottom_bounces}"
-        );
+        assert!(landings.len() >= 10);
         assert!(saw_positive_flex);
-        assert!(saw_negative_rebound_flex);
-        assert!(sim.energy() >= 10.0);
+        assert!(saw_negative_flex);
         assert!(sim.energy_per_sec() > 0.0);
-        assert!((sim.trampoline_hit_x() - 0.5).abs() < 1e-6);
+
+        // Idle baseline height for Lv 1: 16^2 / (2 * 28) = 4.5714m.
+        let idle_h = (16.0_f64 * 16.0) / (2.0 * GRAVITY);
+
+        // Now actively 4-tap-climb and verify momentum retention carries over to subsequent bounces
+        // before gradually settling back toward the idle baseline.
+        for _ in 0..4 {
+            assert!(sim.tap().succeeded);
+        }
+        let mut post_climb_peaks = Vec::new();
+        for _ in 0..900 {
+            let out = sim.step(1.0 / 60.0);
+            for l in out.landings {
+                post_climb_peaks.push(l.peak_altitude);
+            }
+        }
+        assert!(post_climb_peaks.len() >= 4);
+        assert!(post_climb_peaks[0] > 20.0);
+        // Second bounce retains 68% speed -> ~46% height of the big climb (still well above idle_h).
+        assert!(
+            post_climb_peaks[1] > idle_h + 2.0,
+            "expected retained momentum on second bounce, got {} vs idle {idle_h}",
+            post_climb_peaks[1]
+        );
+        // Eventually settles back down to the idle baseline.
+        let last_peak = *post_climb_peaks.last().unwrap();
+        assert!(
+            (last_peak - idle_h).abs() < 0.25,
+            "expected settle near idle baseline {idle_h}, got {last_peak}"
+        );
     }
 
     #[test]
-    fn enclosure_lv1_ceiling_causes_top_bounces() {
+    fn auto_pulse_unlock_climbs_higher_while_afk() {
         let mut sim = Simulation::new();
         seed_energy(&mut sim, 100.0);
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
 
-        let enc_v0 = sim
+        let auto_v0 = sim
             .upgrades()
             .into_iter()
-            .find(|v| v.id == UpgradeId::Enclosure)
+            .find(|v| v.id == UpgradeId::AutoPulse)
             .unwrap();
-        assert!(enc_v0.is_unlock);
-        assert_eq!(enc_v0.effect_label, "Unlock Ceiling");
-        assert!((enc_v0.cost - 60.0).abs() < 1e-9);
+        assert!(auto_v0.is_unlock);
+        assert_eq!(auto_v0.effect_label, "Unlock AFK Climb");
 
-        assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        assert_eq!(sim.enclosure_level(), 1);
-        assert_eq!(sim.ceiling_y(), Some(0.34));
-        assert!(!sim.has_side_walls());
+        assert!(sim.buy_upgrade(UpgradeId::AutoPulse));
+        assert_eq!(sim.auto_pulse_level(), 1);
 
-        let enc_v1 = sim
+        let auto_v1 = sim
             .upgrades()
             .into_iter()
-            .find(|v| v.id == UpgradeId::Enclosure)
+            .find(|v| v.id == UpgradeId::AutoPulse)
             .unwrap();
-        assert!(enc_v1.is_unlock);
-        assert_eq!(enc_v1.effect_label, "Unlock Full Box");
-        assert!((enc_v1.cost - 160.0).abs() < 1e-9);
+        assert!(!auto_v1.is_unlock);
+        assert_eq!(auto_v1.effect_label, "1.6 pulses/sec");
 
-        let mut top_bounces = 0usize;
-        let mut bottom_bounces = 0usize;
+        let mut auto_fire_count = 0usize;
         for _ in 0..600 {
             let out = sim.step(1.0 / 60.0);
-            for b in &out.bounces {
-                match b.wall {
-                    WallSide::Top => {
-                        assert!((b.energy_gained - 1.35).abs() < 1e-9);
-                        top_bounces += 1;
-                    }
-                    WallSide::Bottom => {
-                        bottom_bounces += 1;
-                    }
-                    WallSide::Left | WallSide::Right => {
-                        panic!("side walls should not be active at Enclosure Lv 1");
-                    }
-                }
+            for p in &out.auto_pulses {
+                assert!(p.is_auto);
+                assert!(p.succeeded);
+                auto_fire_count += 1;
             }
         }
-        assert!(top_bounces >= 4);
-        assert!(bottom_bounces >= 4);
+
+        let idle_h = (16.0_f64 * 16.0) / (2.0 * GRAVITY);
+        assert!(auto_fire_count >= 4);
+        assert!(
+            sim.orb().best_altitude > idle_h * 2.5,
+            "expected AFK Auto-Thruster climb well above idle baseline {idle_h}, got {}",
+            sim.orb().best_altitude
+        );
     }
 
     #[test]
-    fn enclosure_lv2_full_box_and_zero_tunneling_at_extreme_levels() {
+    fn pulse_charge_upgrade_and_upgrade_views() {
         let mut sim = Simulation::new();
-        seed_energy(&mut sim, 1e18);
-        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-        assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        assert_eq!(sim.enclosure_level(), 2);
-        assert!(sim.has_side_walls());
-        assert_eq!(sim.ceiling_y(), Some(0.34));
-        assert!(sim.balls()[0].vx.abs() >= 0.28);
+        seed_energy(&mut sim, 100.0);
 
-        let enc_v2 = sim
-            .upgrades()
-            .into_iter()
-            .find(|v| v.id == UpgradeId::Enclosure)
-            .unwrap();
-        assert!(!enc_v2.is_unlock);
-        assert_eq!(enc_v2.effect_label, "Box • 1.65x");
+        // Spend 2 charges first so charge == 2.0 out of 4.
+        assert!(sim.tap().succeeded);
+        assert!(sim.tap().succeeded);
+        assert_eq!(sim.orb().charge, 2.0);
 
-        // Push Trampoline and Enclosure very high to test overdrive and zero tunneling.
-        for _ in 0..20 {
-            assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-            assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        }
-        let cy = sim.ceiling_y().expect("ceiling active");
-        assert!((cy - 0.44).abs() < 1e-6);
+        assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
+        assert_eq!(sim.orb().max_charge, 5);
+        assert_eq!(sim.orb().charge, 3.0);
 
-        let mut saw_left = false;
-        let mut saw_right = false;
-        let mut saw_top = false;
-        let mut saw_bottom = false;
-
-        for i in 0..300 {
-            if i % 30 == 0 {
-                sim.tap(0.3, 0.6);
-            }
-            // Oversized dt > 0.1 tests clamping + substepping together.
-            let out = sim.step(0.5);
-            for b in &out.bounces {
-                match b.wall {
-                    WallSide::Left => saw_left = true,
-                    WallSide::Right => saw_right = true,
-                    WallSide::Top => saw_top = true,
-                    WallSide::Bottom => saw_bottom = true,
-                }
-            }
-            let ball = &sim.balls()[0];
-            assert!(ball.x >= BOX_LEFT_X + BALL_RADIUS - 1e-6);
-            assert!(ball.x <= BOX_RIGHT_X - BALL_RADIUS + 1e-6);
-            assert!(ball.y >= cy + BALL_RADIUS - 1e-6);
-            assert!(ball.y <= FLOOR_Y - BALL_RADIUS + 1e-6);
-            assert!(ball.vx.is_finite() && ball.vy.is_finite());
-        }
-
-        assert!(saw_left || saw_right);
-        assert!(saw_top);
-        assert!(saw_bottom);
-        assert!(sim.trampoline_hit_x() >= BOX_LEFT_X && sim.trampoline_hit_x() <= BOX_RIGHT_X);
-    }
-
-    #[test]
-    fn spawn_ball_spread_and_max_cap() {
-        let mut sim = Simulation::new();
-        seed_energy(&mut sim, 1e16);
-        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-
-        for expected_count in 2..=24 {
-            assert!(sim.buy_upgrade(UpgradeId::SpawnBall));
-            assert_eq!(sim.balls().len(), expected_count);
-        }
-
-        let energy_at_cap = sim.energy();
-        assert!(!sim.buy_upgrade(UpgradeId::SpawnBall));
-        assert_eq!(sim.balls().len(), 24);
-        assert_eq!(sim.energy(), energy_at_cap);
-
-        // Verify all 24 balls sit in [0.22, 0.78] at distinct X positions.
-        let mut xs: Vec<f32> = sim.balls().iter().map(|b| b.x).collect();
-        for &x in &xs {
-            assert!((0.22..=0.78).contains(&x));
-        }
-        xs.sort_by(|a, b| a.total_cmp(b));
-        for pair in xs.windows(2) {
-            assert!(
-                (pair[1] - pair[0]).abs() > 1e-3,
-                "expected distinct ball X positions, found {:?}",
-                pair
-            );
-        }
-
-        let spawn_view = sim
-            .upgrades()
-            .into_iter()
-            .find(|v| v.id == UpgradeId::SpawnBall)
-            .unwrap();
-        assert!(spawn_view.is_maxed);
-        assert!(!spawn_view.can_afford);
-        assert_eq!(spawn_view.effect_label, "24 / 24 orbs");
-        assert_eq!(spawn_view.cost_formatted, "MAX");
-    }
-
-    #[test]
-    fn affordable_upgrade_count_tracks_affordability_and_maxed_state() {
-        let mut sim = Simulation::new();
-        assert_eq!(sim.affordable_upgrade_count(), 0);
-
-        // Costs at Lv 0: Trampoline=10, BounceValue=15, TapPower=20, SpawnBall=35, Enclosure=60.
-        seed_energy(&mut sim, 10.0);
-        assert_eq!(sim.affordable_upgrade_count(), 1);
-
-        seed_energy(&mut sim, 5.0); // 15.0
-        assert_eq!(sim.affordable_upgrade_count(), 2);
-
-        seed_energy(&mut sim, 5.0); // 20.0
-        assert_eq!(sim.affordable_upgrade_count(), 3);
-
-        seed_energy(&mut sim, 15.0); // 35.0
-        assert_eq!(sim.affordable_upgrade_count(), 4);
-
-        seed_energy(&mut sim, 25.0); // 60.0
-        assert_eq!(sim.affordable_upgrade_count(), 5);
-
-        // Max out SpawnBall with huge energy: maxed upgrade must NOT count as affordable.
-        seed_energy(&mut sim, 1e16);
-        for _ in 0..23 {
-            assert!(sim.buy_upgrade(UpgradeId::SpawnBall));
-        }
-        assert_eq!(sim.affordable_upgrade_count(), 4);
-    }
-
-    #[test]
-    fn save_v2_round_trip_and_v1_or_corrupt_rejection() {
-        let mut sim = Simulation::new();
-        seed_energy(&mut sim, 10_000.0);
-        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-        assert!(sim.buy_upgrade(UpgradeId::BounceValue));
-        assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        assert!(sim.buy_upgrade(UpgradeId::Enclosure));
-        assert!(sim.buy_upgrade(UpgradeId::SpawnBall));
-        assert!(sim.buy_upgrade(UpgradeId::TapPower));
-
-        for _ in 0..90 {
+        // Refill on landing reaches new max_charge of 5.
+        for _ in 0..240 {
             sim.step(1.0 / 60.0);
         }
+        assert_eq!(sim.orb().charge, 5.0);
 
-        let json = sim.to_save_json().expect("serialize v2 save");
-        let restored = Simulation::from_save_json(&json).expect("deserialize v2 save");
+        // Buying again at full charge grants +1 immediately (5 -> 6).
+        assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
+        assert_eq!(sim.orb().max_charge, 6);
+        assert_eq!(sim.orb().charge, 6.0);
 
-        assert_eq!(restored.chamber_mode(), ChamberMode::VerticalBounce);
+        // Verify affordable_upgrade_count and high-level Trampoline formatted altitude (>= 1000m).
+        seed_energy(&mut sim, 1e30);
+        assert_eq!(sim.affordable_upgrade_count(), 5);
+        for _ in 0..20 {
+            assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        }
+        let tramp = sim
+            .upgrades()
+            .into_iter()
+            .find(|v| v.id == UpgradeId::Trampoline)
+            .unwrap();
+        assert!(
+            tramp.effect_label.contains("km • 94% keep"),
+            "expected km formatting at high level, got {}",
+            tramp.effect_label
+        );
+    }
+
+    #[test]
+    fn save_v3_round_trip_and_v2_or_corrupt_rejection() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 50_000.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::TapThrust));
+        assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
+        assert!(sim.buy_upgrade(UpgradeId::ImpactValue));
+        assert!(sim.buy_upgrade(UpgradeId::AutoPulse));
+
+        for _ in 0..300 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.orb().best_altitude > 10.0);
+
+        let json = sim.to_save_json().expect("serialize v3 save");
+        let restored = Simulation::from_save_json(&json).expect("deserialize v3 save");
+
+        assert_eq!(restored.chamber_mode(), ChamberMode::SkyClimb);
         assert!((restored.energy() - sim.energy()).abs() < 1e-9);
         assert!((restored.total_energy() - sim.total_energy()).abs() < 1e-9);
         assert_eq!(restored.total_bounces(), sim.total_bounces());
+        assert!((restored.orb().best_altitude - sim.orb().best_altitude).abs() < 1e-9);
         assert_eq!(restored.trampoline_level(), 2);
-        assert_eq!(restored.enclosure_level(), 2);
-        assert_eq!(restored.balls().len(), 2);
-        assert!((restored.bounce_value() - sim.bounce_value()).abs() < 1e-9);
+        assert_eq!(restored.auto_pulse_level(), 1);
+        assert_eq!(restored.orb().max_charge, 5);
+        assert_eq!(restored.orb().charge, 5.0);
         assert_eq!(restored.upgrades(), sim.upgrades());
 
-        // Rejects v1 save schema cleanly and falls back safely via load_or_default.
-        let v1_save = r#"{
-            "version": 1,
-            "chamber_mode": "ZeroG",
+        // Rejects v2 save schema cleanly and falls back via load_or_default.
+        let v2_save = r#"{
+            "version": 2,
+            "chamber_mode": "VerticalBounce",
             "energy": 500.0,
             "total_energy": 500.0,
             "total_bounces": 42,
-            "bounce_value": 2,
-            "kinetic_speed": 1,
+            "trampoline": 2,
+            "bounce_value": 1,
+            "enclosure": 1,
             "spawn_ball": 3,
-            "harmonic_tap": 1
+            "tap_power": 1
         }"#;
-        assert!(Simulation::from_save_json(v1_save).is_err());
-        let fallback_v1 = Simulation::load_or_default(v1_save);
-        assert_eq!(fallback_v1.energy(), 0.0);
-        assert_eq!(fallback_v1.trampoline_level(), 0);
-        assert_eq!(fallback_v1.balls().len(), 1);
+        assert!(Simulation::from_save_json(v2_save).is_err());
+        let fallback_v2 = Simulation::load_or_default(v2_save);
+        assert_eq!(fallback_v2.energy(), 0.0);
+        assert_eq!(fallback_v2.trampoline_level(), 0);
+        assert_eq!(fallback_v2.orb().max_charge, BASE_MAX_CHARGE);
 
         // Rejects corrupt JSON and wrong version.
         assert!(Simulation::from_save_json("{corrupt").is_err());
-        let bad_ver = json.replace("\"version\":2", "\"version\":99");
+        let bad_ver = json.replace("\"version\":3", "\"version\":99");
         assert!(Simulation::from_save_json(&bad_ver).is_err());
 
         let fallback_corrupt = Simulation::load_or_default("not-json");
         assert_eq!(fallback_corrupt.energy(), 0.0);
-        assert_eq!(fallback_corrupt.balls().len(), 1);
+        assert_eq!(fallback_corrupt.orb().best_altitude, 0.0);
 
         // Reset returns to clean initial state.
         let mut to_reset = restored;
@@ -746,25 +712,8 @@ mod tests {
         assert_eq!(to_reset.energy(), 0.0);
         assert_eq!(to_reset.total_bounces(), 0);
         assert_eq!(to_reset.trampoline_level(), 0);
-        assert_eq!(to_reset.enclosure_level(), 0);
-        assert_eq!(to_reset.balls().len(), 1);
-    }
-
-    #[test]
-    fn spring_decays_to_zero_when_idle_and_tap_power_scales() {
-        let mut sim = Simulation::new();
-        seed_energy(&mut sim, 100.0);
-        assert!(sim.buy_upgrade(UpgradeId::TapPower));
-        let tap_ev = sim.tap(0.5, 0.5);
-        // base_bounce_value = 1.0, TapPower Lv 1 => 1.0 * (1 + 0.85) = 1.85.
-        assert!((tap_ev.energy_gained - 1.85).abs() < 1e-9);
-        assert!((sim.balls()[0].vy - (-1.32)).abs() < 1e-6);
-
-        // Verify spring decays cleanly to 0.0 if directly perturbed and stepped.
-        sim.trampoline_flex_vel = 5.0;
-        for _ in 0..240 {
-            sim.step(1.0 / 60.0);
-        }
-        assert_eq!(sim.trampoline_flex(), 0.0);
+        assert_eq!(to_reset.auto_pulse_level(), 0);
+        assert_eq!(to_reset.orb().best_altitude, 0.0);
+        assert_eq!(to_reset.orb().charge, BASE_MAX_CHARGE as f64);
     }
 }

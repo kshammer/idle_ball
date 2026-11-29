@@ -2,11 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::economy::MAX_SPAWN_BALL_LEVEL;
 use crate::physics::ChamberMode;
 
 /// Current save schema version.
-pub const SAVE_VERSION: u32 = 2;
+pub const SAVE_VERSION: u32 = 3;
 
 /// Versioned snapshot of persistent simulation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16,11 +15,12 @@ pub struct SaveData {
     pub energy: f64,
     pub total_energy: f64,
     pub total_bounces: u64,
+    pub best_altitude: f64,
     pub trampoline: u32,
-    pub bounce_value: u32,
-    pub enclosure: u32,
-    pub spawn_ball: u32,
-    pub tap_power: u32,
+    pub tap_thrust: u32,
+    pub pulse_charge: u32,
+    pub impact_value: u32,
+    pub auto_pulse: u32,
 }
 
 impl SaveData {
@@ -43,7 +43,7 @@ impl SaveData {
     fn sanitize(&mut self) {
         self.energy = sanitize_non_negative_f64(self.energy);
         self.total_energy = sanitize_non_negative_f64(self.total_energy).max(self.energy);
-        self.spawn_ball = self.spawn_ball.min(MAX_SPAWN_BALL_LEVEL);
+        self.best_altitude = sanitize_non_negative_f64(self.best_altitude);
     }
 }
 

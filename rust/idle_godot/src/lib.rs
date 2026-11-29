@@ -1,7 +1,7 @@
 use godot::prelude::*;
 use idle_core::{
-    BallState, BounceEvent, ChamberMode, Simulation, UpgradeId, UpgradeView, format_number,
-    format_rate,
+    ChamberMode, LandingEvent, PeakEvent, PulseEvent, Simulation, UpgradeId, UpgradeView,
+    format_altitude, format_number, format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -29,24 +29,29 @@ impl INode for IdleSim {
 
 #[godot_api]
 impl IdleSim {
-    /// Advances the simulation by `dt` seconds and returns bounce event dictionaries.
+    /// Advances the simulation by `dt` seconds and returns landing, peak, and auto-pulse events.
     #[func]
-    pub fn step_sim(&mut self, dt: f64) -> Array<VarDictionary> {
+    pub fn step_sim(&mut self, dt: f64) -> VarDictionary {
         let output = self.sim.step(dt as f32);
-        output.bounces.iter().map(bounce_to_dict).collect()
+        let landings: Array<VarDictionary> = output.landings.iter().map(landing_to_dict).collect();
+        let peaks: Array<VarDictionary> = output.peaks.iter().map(peak_to_dict).collect();
+        let auto_pulses: Array<VarDictionary> =
+            output.auto_pulses.iter().map(pulse_to_dict).collect();
+
+        vdict! {
+            "landings" => &landings,
+            "peaks" => &peaks,
+            "auto_pulses" => &auto_pulses,
+        }
     }
 
-    /// Triggers a harmonic tap shockwave at normalized `(x, y)` coordinates.
+    /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
     #[func]
-    pub fn tap(&mut self, x: f64, y: f64) -> VarDictionary {
-        let ev = self.sim.tap(x as f32, y as f32);
-        vdict! {
-            "x" => f64::from(ev.x),
-            "y" => f64::from(ev.y),
-            "radius" => f64::from(ev.radius),
-            "energy_gained" => ev.energy_gained,
-            "energy_label" => format_gain_label(ev.energy_gained).as_str(),
-        }
+    pub fn tap(&mut self) -> VarDictionary {
+        let ev = self.sim.tap();
+        let mut dict = pulse_to_dict(&ev);
+        dict.set("is_auto", ev.is_auto);
+        dict
     }
 
     /// Attempts to purchase one level of the upgrade identified by `key`.
@@ -58,29 +63,16 @@ impl IdleSim {
         self.sim.buy_upgrade(id)
     }
 
-    /// Returns snapshots of all balls currently in the chamber.
-    #[func]
-    pub fn get_balls(&self) -> Array<VarDictionary> {
-        self.sim.balls().iter().map(ball_to_dict).collect()
-    }
-
-    /// Returns the number of active balls in the chamber.
-    #[func]
-    pub fn get_ball_count(&self) -> i64 {
-        i64::try_from(self.sim.balls().len()).unwrap_or(i64::MAX)
-    }
-
-    /// Returns a dictionary containing HUD metrics and formatted labels.
+    /// Returns a dictionary containing HUD metrics, orb state, and formatted labels.
     #[func]
     pub fn get_hud_snapshot(&self) -> VarDictionary {
+        let orb = self.sim.orb();
         let energy = self.sim.energy();
         let total_energy = self.sim.total_energy();
         let energy_per_sec = self.sim.energy_per_sec();
-        let bounce_value = self.sim.bounce_value();
         let chamber_mode = match self.sim.chamber_mode() {
-            ChamberMode::VerticalBounce => "VerticalBounce",
+            ChamberMode::SkyClimb => "SkyClimb",
         };
-        let ceiling_y = self.sim.ceiling_y();
 
         vdict! {
             "energy" => energy,
@@ -90,20 +82,21 @@ impl IdleSim {
             "energy_per_sec" => energy_per_sec,
             "eps_formatted" => format_rate(energy_per_sec).as_str(),
             "total_bounces" => i64::try_from(self.sim.total_bounces()).unwrap_or(i64::MAX),
-            "ball_count" => self.get_ball_count(),
-            "bounce_value" => bounce_value,
-            "bounce_value_formatted" => format_number(bounce_value).as_str(),
             "chamber_mode" => chamber_mode,
+            "altitude" => orb.altitude,
+            "altitude_formatted" => format_altitude(orb.altitude).as_str(),
+            "velocity_y" => orb.velocity_y,
+            "charge" => orb.charge,
+            "max_charge" => i64::from(orb.max_charge),
+            "current_peak" => orb.current_peak,
+            "current_peak_formatted" => format_altitude(orb.current_peak).as_str(),
+            "best_altitude" => orb.best_altitude,
+            "best_altitude_formatted" => format_altitude(orb.best_altitude).as_str(),
+            "flash" => f64::from(orb.flash),
+            "boost" => f64::from(orb.boost),
             "trampoline_level" => i64::from(self.sim.trampoline_level()),
             "trampoline_flex" => f64::from(self.sim.trampoline_flex()),
-            "trampoline_hit_x" => f64::from(self.sim.trampoline_hit_x()),
-            "enclosure_level" => i64::from(self.sim.enclosure_level()),
-            "has_ceiling" => ceiling_y.is_some(),
-            "ceiling_y" => f64::from(ceiling_y.unwrap_or(-1.0)),
-            "has_side_walls" => self.sim.has_side_walls(),
-            "floor_y" => f64::from(self.sim.floor_y()),
-            "box_left_x" => f64::from(self.sim.box_left_x()),
-            "box_right_x" => f64::from(self.sim.box_right_x()),
+            "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
             "affordable_count" => i64::from(self.sim.affordable_upgrade_count()),
         }
     }
@@ -149,32 +142,40 @@ impl IdleSim {
     pub fn format_energy(&self, value: f64) -> GString {
         GString::from(&format_number(value))
     }
-}
 
-fn bounce_to_dict(b: &BounceEvent) -> VarDictionary {
-    vdict! {
-        "ball_id" => i64::from(b.ball_id),
-        "x" => f64::from(b.x),
-        "y" => f64::from(b.y),
-        "wall" => i64::from(b.wall.as_u8()),
-        "energy_gained" => b.energy_gained,
-        "energy_label" => format_gain_label(b.energy_gained).as_str(),
-        "hue" => f64::from(b.hue),
-        "speed_ratio" => f64::from(b.speed_ratio),
+    /// Formats an altitude in meters using `idle_core::format_altitude`.
+    #[func]
+    pub fn format_altitude(&self, meters: f64) -> GString {
+        GString::from(&format_altitude(meters))
     }
 }
 
-fn ball_to_dict(ball: &BallState) -> VarDictionary {
+fn landing_to_dict(landing: &LandingEvent) -> VarDictionary {
     vdict! {
-        "id" => i64::from(ball.id),
-        "x" => f64::from(ball.x),
-        "y" => f64::from(ball.y),
-        "vx" => f64::from(ball.vx),
-        "vy" => f64::from(ball.vy),
-        "radius" => f64::from(ball.radius),
-        "hue" => f64::from(ball.hue),
-        "boost" => f64::from(ball.boost),
-        "flash" => f64::from(ball.flash),
+        "peak_altitude" => landing.peak_altitude,
+        "peak_formatted" => format_altitude(landing.peak_altitude).as_str(),
+        "energy_gained" => landing.energy_gained,
+        "energy_label" => format_gain_label(landing.energy_gained).as_str(),
+        "used_trampoline" => landing.used_trampoline,
+        "impact_speed" => landing.impact_speed,
+    }
+}
+
+fn peak_to_dict(peak: &PeakEvent) -> VarDictionary {
+    vdict! {
+        "altitude" => peak.altitude,
+        "altitude_formatted" => format_altitude(peak.altitude).as_str(),
+        "is_new_record" => peak.is_new_record,
+    }
+}
+
+fn pulse_to_dict(pulse: &PulseEvent) -> VarDictionary {
+    vdict! {
+        "altitude" => pulse.altitude,
+        "energy_gained" => pulse.energy_gained,
+        "energy_label" => format_gain_label(pulse.energy_gained).as_str(),
+        "charge_remaining" => pulse.charge_remaining,
+        "succeeded" => pulse.succeeded,
     }
 }
 
