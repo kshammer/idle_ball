@@ -1,0 +1,597 @@
+extends Control
+
+const SAVE_PATH := "user://cosmic_pulse_save.json"
+const AUTOSAVE_INTERVAL_SEC := 10.0
+const MAX_ORB_DISPLAY := 24
+
+var _sim: Node
+var _audio: HarmonicAudio
+var _arena: ArenaView
+var _store_window: StoreWindow
+
+var _energy_label: Label
+var _eps_label: Label
+var _orbs_label: Label
+var _mode_label: Label
+var _sound_button: Button
+var _reset_button: Button
+
+var _store_button: Button
+var _store_btn_normal: StyleBoxFlat
+var _store_btn_hover: StyleBoxFlat
+var _store_btn_pressed: StyleBoxFlat
+var _store_badge: PanelContainer
+var _store_badge_label: Label
+
+var _reset_overlay: Control
+var _autosave_timer: float = 0.0
+var _last_energy_text: String = ""
+var _last_affordable_count: int = -1
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	_init_simulation()
+	_init_audio()
+	_build_ui()
+	_load_game()
+	_refresh_ui()
+	if _sim != null:
+		_arena.update_state(_sim.get_balls(), _sim.get_hud_snapshot(), 0.0)
+
+
+func get_sim() -> Node:
+	return _sim
+
+
+func get_store_window() -> StoreWindow:
+	return _store_window
+
+
+func open_store() -> void:
+	if _store_window == null:
+		return
+	if _sim != null:
+		_store_window.update_store(_sim.get_hud_snapshot(), _sim.get_upgrades())
+	_store_window.open_store()
+
+
+func close_store() -> void:
+	if _store_window != null:
+		_store_window.close_store()
+
+
+func _init_simulation() -> void:
+	if ClassDB.class_exists("IdleSim"):
+		_sim = ClassDB.instantiate("IdleSim")
+		_sim.name = "IdleSim"
+		add_child(_sim)
+	else:
+		push_error("IdleSim GDExtension class is not registered!")
+
+
+func _init_audio() -> void:
+	_audio = HarmonicAudio.new()
+	_audio.name = "HarmonicAudio"
+	add_child(_audio)
+
+
+func _build_ui() -> void:
+	# 1. Full-screen cosmic nebula shader backdrop
+	var backdrop := ColorRect.new()
+	backdrop.name = "CosmicBackdrop"
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	backdrop.color = Color(0.043, 0.02, 0.125, 1.0)
+	var shader := load("res://shaders/cosmic_backdrop.gdshader") as Shader
+	if shader != null:
+		var mat := ShaderMaterial.new()
+		mat.shader = shader
+		backdrop.material = mat
+	add_child(backdrop)
+
+	# 2. Safe portrait margins container
+	var margin := MarginContainer.new()
+	margin.name = "SafeMargin"
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_theme_constant_override("margin_left", 32)
+	margin.add_theme_constant_override("margin_right", 32)
+	margin.add_theme_constant_override("margin_top", 36)
+	margin.add_theme_constant_override("margin_bottom", 32)
+	add_child(margin)
+
+	var root_vbox := VBoxContainer.new()
+	root_vbox.name = "MainLayout"
+	root_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_vbox.add_theme_constant_override("separation", 14)
+	margin.add_child(root_vbox)
+
+	# 3. Compact Top Glass HUD Panel
+	var hud_panel := _build_hud_panel()
+	root_vbox.add_child(hud_panel)
+
+	# 4. Full-Height Portrait Playfield (ArenaView)
+	_arena = ArenaView.new()
+	_arena.name = "ArenaView"
+	_arena.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_arena.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_arena.chamber_tapped.connect(_on_chamber_tapped)
+	root_vbox.add_child(_arena)
+
+	# 5. Bottom Store Bar
+	var store_bar := _build_store_bar()
+	root_vbox.add_child(store_bar)
+
+	# 6. Separate Frosted-Glass Store Window Overlay (hidden by default)
+	_store_window = StoreWindow.new()
+	_store_window.name = "StoreWindow"
+	_store_window.upgrade_selected.connect(_on_upgrade_requested)
+	add_child(_store_window)
+
+	# 7. Reset Confirmation Overlay on top of everything (hidden initially)
+	_reset_overlay = _build_reset_overlay()
+	add_child(_reset_overlay)
+
+
+func _build_hud_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "HudPanel"
+	var style := _make_glass_style(
+		Color(0.08, 0.03, 0.16, 0.78),
+		Color(0.95, 0.26, 0.68, 0.42),
+		22,
+		22,
+		14
+	)
+	panel.add_theme_stylebox_override("panel", style)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 6)
+	panel.add_child(vbox)
+
+	# Header row
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 10)
+	vbox.add_child(header)
+
+	var title := Label.new()
+	title.text = "C O S M I C   P U L S E"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title.add_theme_font_size_override("font_size", 19)
+	title.add_theme_color_override("font_color", Color(1.0, 0.62, 0.88, 0.95))
+	header.add_child(title)
+
+	_sound_button = _make_pill_button("SFX ON", Color(0.10, 0.92, 1.0, 0.72))
+	_sound_button.pressed.connect(_on_sound_pressed)
+	header.add_child(_sound_button)
+
+	_reset_button = _make_pill_button("RESET", Color(1.0, 0.24, 0.62, 0.72))
+	_reset_button.pressed.connect(_on_reset_pressed)
+	header.add_child(_reset_button)
+
+	# Center energy counter
+	var energy_box := VBoxContainer.new()
+	energy_box.add_theme_constant_override("separation", 0)
+	vbox.add_child(energy_box)
+
+	_energy_label = Label.new()
+	_energy_label.name = "EnergyLabel"
+	_energy_label.text = "0"
+	_energy_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_energy_label.add_theme_font_size_override("font_size", 66)
+	_energy_label.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0))
+	_energy_label.add_theme_color_override("font_shadow_color", Color(1.0, 0.18, 0.62, 0.55))
+	_energy_label.add_theme_constant_override("shadow_offset_x", 0)
+	_energy_label.add_theme_constant_override("shadow_offset_y", 3)
+	energy_box.add_child(_energy_label)
+
+	var energy_caption := Label.new()
+	energy_caption.text = "E N E R G Y"
+	energy_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	energy_caption.add_theme_font_size_override("font_size", 15)
+	energy_caption.add_theme_color_override("font_color", Color(0.94, 0.68, 0.94, 0.78))
+	energy_box.add_child(energy_caption)
+
+	# Compact stats strip
+	var stats_row := HBoxContainer.new()
+	stats_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	stats_row.add_theme_constant_override("separation", 16)
+	vbox.add_child(stats_row)
+
+	_eps_label = Label.new()
+	_eps_label.name = "EpsLabel"
+	_eps_label.text = "+0.0/s"
+	_eps_label.add_theme_font_size_override("font_size", 21)
+	_eps_label.add_theme_color_override("font_color", Color(0.22, 0.965, 1.0, 0.98))
+	stats_row.add_child(_eps_label)
+
+	stats_row.add_child(_make_stat_divider())
+
+	_orbs_label = Label.new()
+	_orbs_label.name = "OrbsLabel"
+	_orbs_label.text = "ORBS 1/%d" % MAX_ORB_DISPLAY
+	_orbs_label.add_theme_font_size_override("font_size", 21)
+	_orbs_label.add_theme_color_override("font_color", Color(1.0, 0.486, 0.898, 0.98))
+	stats_row.add_child(_orbs_label)
+
+	stats_row.add_child(_make_stat_divider())
+
+	var mode_pill := PanelContainer.new()
+	var mode_style := _make_glass_style(
+		Color(0.14, 0.05, 0.28, 0.88),
+		Color(0.22, 0.94, 1.0, 0.66),
+		10,
+		12,
+		4
+	)
+	mode_pill.add_theme_stylebox_override("panel", mode_style)
+	stats_row.add_child(mode_pill)
+
+	_mode_label = Label.new()
+	_mode_label.name = "ModeLabel"
+	_mode_label.text = "MANUAL"
+	_mode_label.add_theme_font_size_override("font_size", 15)
+	_mode_label.add_theme_color_override("font_color", Color(0.84, 0.98, 1.0, 0.98))
+	mode_pill.add_child(_mode_label)
+
+	return panel
+
+
+func _build_store_bar() -> CenterContainer:
+	var bar := CenterContainer.new()
+	bar.name = "StoreBar"
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	_store_button = Button.new()
+	_store_button.name = "StoreButton"
+	_store_button.custom_minimum_size = Vector2(360, 88)
+	_store_button.focus_mode = Control.FOCUS_NONE
+	_store_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_store_button.pressed.connect(open_store)
+
+	_store_btn_normal = _make_glass_style(
+		Color(0.09, 0.035, 0.19, 0.88),
+		Color(0.95, 0.24, 0.68, 0.72),
+		44,
+		28,
+		12
+	)
+	_store_btn_hover = _make_glass_style(
+		Color(0.15, 0.06, 0.30, 0.95),
+		Color(0.0, 0.96, 1.0, 0.92),
+		44,
+		28,
+		12
+	)
+	_store_btn_pressed = _make_glass_style(
+		Color(0.07, 0.025, 0.15, 0.98),
+		Color(1.0, 0.32, 0.74, 0.95),
+		44,
+		28,
+		12
+	)
+	_store_button.add_theme_stylebox_override("normal", _store_btn_normal)
+	_store_button.add_theme_stylebox_override("hover", _store_btn_hover)
+	_store_button.add_theme_stylebox_override("pressed", _store_btn_pressed)
+	bar.add_child(_store_button)
+
+	var content_center := CenterContainer.new()
+	content_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	content_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_store_button.add_child(content_center)
+
+	var hbox := HBoxContainer.new()
+	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 14)
+	content_center.add_child(hbox)
+
+	var store_lbl := Label.new()
+	store_lbl.text = "S T O R E"
+	store_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	store_lbl.add_theme_font_size_override("font_size", 28)
+	store_lbl.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0))
+	hbox.add_child(store_lbl)
+
+	_store_badge = PanelContainer.new()
+	_store_badge.name = "StoreBadge"
+	_store_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_store_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_store_badge.visible = false
+	var badge_style := StyleBoxFlat.new()
+	badge_style.bg_color = Color(1.0, 0.18, 0.59, 0.98)
+	badge_style.border_color = Color(1.0, 0.80, 0.92, 0.96)
+	badge_style.border_width_left = 2
+	badge_style.border_width_top = 2
+	badge_style.border_width_right = 2
+	badge_style.border_width_bottom = 2
+	badge_style.corner_radius_top_left = 18
+	badge_style.corner_radius_top_right = 18
+	badge_style.corner_radius_bottom_right = 18
+	badge_style.corner_radius_bottom_left = 18
+	badge_style.content_margin_left = 12
+	badge_style.content_margin_right = 12
+	badge_style.content_margin_top = 2
+	badge_style.content_margin_bottom = 2
+	_store_badge.add_theme_stylebox_override("panel", badge_style)
+	hbox.add_child(_store_badge)
+
+	_store_badge_label = Label.new()
+	_store_badge_label.name = "StoreBadgeLabel"
+	_store_badge_label.text = "0"
+	_store_badge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_store_badge_label.add_theme_font_size_override("font_size", 20)
+	_store_badge_label.add_theme_color_override("font_color", Color(1.0, 0.98, 1.0, 1.0))
+	_store_badge.add_child(_store_badge_label)
+
+	return bar
+
+
+func _build_reset_overlay() -> Control:
+	var overlay := ColorRect.new()
+	overlay.name = "ResetOverlay"
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.color = Color(0.03, 0.01, 0.09, 0.78)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay.visible = false
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var modal := PanelContainer.new()
+	modal.custom_minimum_size = Vector2(680, 0)
+	modal.add_theme_stylebox_override("panel", _make_glass_style(
+		Color(0.08, 0.03, 0.17, 0.95),
+		Color(1.0, 0.26, 0.66, 0.72),
+		22,
+		32,
+		28
+	))
+	center.add_child(modal)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 18)
+	modal.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Reset Cosmic Chamber?"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_color_override("font_color", Color(0.96, 0.96, 1.0, 1.0))
+	vbox.add_child(title)
+
+	var desc := Label.new()
+	desc.text = "All Energy, Orbs, Trampoline, Force Box, and Upgrades will return to initial state."
+	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_font_size_override("font_size", 21)
+	desc.add_theme_color_override("font_color", Color(0.84, 0.72, 0.96, 0.88))
+	vbox.add_child(desc)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 20)
+	vbox.add_child(btn_row)
+
+	var cancel_btn := _make_modal_button("Cancel", Color(0.11, 0.05, 0.24, 0.92), Color(0.0, 0.92, 1.0, 0.72))
+	cancel_btn.pressed.connect(_on_reset_cancelled)
+	btn_row.add_child(cancel_btn)
+
+	var confirm_btn := _make_modal_button("Reset", Color(0.42, 0.08, 0.34, 0.95), Color(1.0, 0.28, 0.68, 0.92))
+	confirm_btn.pressed.connect(_on_reset_confirmed)
+	btn_row.add_child(confirm_btn)
+
+	return overlay
+
+
+func _make_stat_divider() -> Label:
+	var lbl := Label.new()
+	lbl.text = "•"
+	lbl.add_theme_font_size_override("font_size", 18)
+	lbl.add_theme_color_override("font_color", Color(0.82, 0.44, 0.84, 0.62))
+	return lbl
+
+
+func _make_glass_style(
+	bg: Color,
+	border: Color,
+	radius: int,
+	margin_x: int,
+	margin_y: int
+) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.border_color = border
+	s.border_width_left = 2
+	s.border_width_top = 2
+	s.border_width_right = 2
+	s.border_width_bottom = 2
+	s.corner_radius_top_left = radius
+	s.corner_radius_top_right = radius
+	s.corner_radius_bottom_right = radius
+	s.corner_radius_bottom_left = radius
+	s.content_margin_left = margin_x
+	s.content_margin_right = margin_x
+	s.content_margin_top = margin_y
+	s.content_margin_bottom = margin_y
+	return s
+
+
+func _make_pill_button(label_text: String, border_col: Color) -> Button:
+	var btn := Button.new()
+	btn.text = label_text
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.add_theme_font_size_override("font_size", 16)
+	btn.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.95))
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
+	btn.add_theme_color_override("font_pressed_color", Color(0.75, 0.92, 1.0, 1.0))
+
+	var normal := _make_glass_style(Color(0.10, 0.04, 0.20, 0.85), border_col, 12, 14, 6)
+	var hover := _make_glass_style(Color(0.16, 0.07, 0.32, 0.94), border_col.lightened(0.2), 12, 14, 6)
+	var pressed := _make_glass_style(Color(0.08, 0.03, 0.16, 0.98), border_col, 12, 14, 6)
+
+	btn.add_theme_stylebox_override("normal", normal)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", pressed)
+	return btn
+
+
+func _make_modal_button(label_text: String, bg: Color, border: Color) -> Button:
+	var btn := Button.new()
+	btn.text = label_text
+	btn.custom_minimum_size = Vector2(200, 62)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.add_theme_font_size_override("font_size", 24)
+	btn.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 1.0))
+
+	btn.add_theme_stylebox_override("normal", _make_glass_style(bg, border, 14, 24, 10))
+	btn.add_theme_stylebox_override("hover", _make_glass_style(bg.lightened(0.1), border.lightened(0.15), 14, 24, 10))
+	btn.add_theme_stylebox_override("pressed", _make_glass_style(bg.darkened(0.12), border, 14, 24, 10))
+	return btn
+
+
+func _process(delta: float) -> void:
+	if _sim == null:
+		return
+
+	var dt := minf(delta, 0.1)
+	var bounces: Array = _sim.step_sim(dt)
+	if not bounces.is_empty():
+		_arena.add_bounces(bounces)
+		for b in bounces:
+			var wall := int(b.get("wall", 0))
+			var norm_pos := float(b.get("y", 0.5)) if wall <= 1 else float(b.get("x", 0.5))
+			var speed_ratio := float(b.get("speed_ratio", 1.0))
+			_audio.play_bounce(norm_pos, speed_ratio)
+
+	var hud: Dictionary = _sim.get_hud_snapshot()
+	_arena.update_state(_sim.get_balls(), hud, dt)
+	_refresh_ui(hud)
+
+	_autosave_timer += dt
+	if _autosave_timer >= AUTOSAVE_INTERVAL_SEC:
+		_autosave_timer = 0.0
+		_save_game()
+
+
+func _refresh_ui(hud: Dictionary = {}) -> void:
+	if _sim == null:
+		return
+
+	if hud.is_empty():
+		hud = _sim.get_hud_snapshot()
+
+	var energy_text := String(hud.get("energy_formatted", "0"))
+	if energy_text != _last_energy_text:
+		_last_energy_text = energy_text
+		_energy_label.text = energy_text
+
+	_eps_label.text = String(hud.get("eps_formatted", "+0.0/s"))
+	var ball_count := int(hud.get("ball_count", 1))
+	_orbs_label.text = "ORBS %d/%d" % [ball_count, MAX_ORB_DISPLAY]
+
+	var trampoline_level := int(hud.get("trampoline_level", 0))
+	var enclosure_level := int(hud.get("enclosure_level", 0))
+	if enclosure_level >= 2:
+		_mode_label.text = "FULL BOX"
+	elif enclosure_level == 1:
+		_mode_label.text = "CEILING"
+	elif trampoline_level >= 1:
+		_mode_label.text = "TRAMPOLINE"
+	else:
+		_mode_label.text = "MANUAL"
+
+	var affordable_count := int(hud.get("affordable_count", 0))
+	if affordable_count != _last_affordable_count:
+		_last_affordable_count = affordable_count
+		_store_badge.visible = affordable_count > 0
+		_store_badge_label.text = str(affordable_count)
+		if affordable_count > 0:
+			_store_btn_normal.bg_color = Color(0.07, 0.16, 0.28, 0.94)
+			_store_btn_normal.border_color = Color(0.0, 0.96, 1.0, 0.96)
+		else:
+			_store_btn_normal.bg_color = Color(0.09, 0.035, 0.19, 0.88)
+			_store_btn_normal.border_color = Color(0.95, 0.24, 0.68, 0.72)
+
+	if _store_window != null and _store_window.is_open():
+		_store_window.update_store(hud, _sim.get_upgrades())
+
+
+func _on_chamber_tapped(norm_x: float, norm_y: float) -> void:
+	if _sim == null:
+		return
+	var shock: Dictionary = _sim.tap(norm_x, norm_y)
+	_arena.add_shockwave(shock)
+	_audio.play_tap()
+	_refresh_ui()
+
+
+func _on_upgrade_requested(upgrade_key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.buy_upgrade(upgrade_key):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(_sim.get_balls(), hud, 0.0)
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_sound_pressed() -> void:
+	var muted := not _audio.is_muted()
+	_audio.set_muted(muted)
+	_sound_button.text = "MUTED" if muted else "SFX ON"
+
+
+func _on_reset_pressed() -> void:
+	_reset_overlay.visible = true
+
+
+func _on_reset_cancelled() -> void:
+	_reset_overlay.visible = false
+
+
+func _on_reset_confirmed() -> void:
+	_reset_overlay.visible = false
+	if _sim != null:
+		_sim.reset_sim()
+		_arena.clear_effects()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(_sim.get_balls(), hud, 0.0)
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _save_game() -> void:
+	if _sim == null:
+		return
+	var json_str: String = _sim.save_json()
+	if json_str.is_empty():
+		return
+	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(json_str)
+		file.flush()
+
+
+func _load_game() -> void:
+	if _sim == null:
+		return
+	if not FileAccess.file_exists(SAVE_PATH):
+		return
+	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if file != null:
+		var content := file.get_as_text()
+		_sim.load_or_default_json(content)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+		_save_game()
