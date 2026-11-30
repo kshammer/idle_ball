@@ -27,6 +27,8 @@ var _reset_overlay: Control
 var _autosave_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_affordable_count: int = -1
+var _smooth_backdrop_alt: float = 0.0
+var _smooth_backdrop_scroll: float = 0.0
 
 
 func _ready() -> void:
@@ -141,8 +143,8 @@ func _build_hud_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "HudPanel"
 	var style := _make_glass_style(
-		Color(0.08, 0.03, 0.16, 0.78),
-		Color(0.95, 0.26, 0.68, 0.42),
+		Color(0.085, 0.045, 0.165, 0.78),
+		Color(0.84, 0.44, 0.72, 0.38),
 		22,
 		22,
 		14
@@ -163,14 +165,14 @@ func _build_hud_panel() -> PanelContainer:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title.add_theme_font_size_override("font_size", 19)
-	title.add_theme_color_override("font_color", Color(1.0, 0.62, 0.88, 0.95))
+	title.add_theme_color_override("font_color", Color(0.94, 0.70, 0.88, 0.92))
 	header.add_child(title)
 
-	_sound_button = _make_pill_button("SFX ON", Color(0.10, 0.92, 1.0, 0.72))
+	_sound_button = _make_pill_button("SFX ON", Color(0.46, 0.84, 0.92, 0.60))
 	_sound_button.pressed.connect(_on_sound_pressed)
 	header.add_child(_sound_button)
 
-	_reset_button = _make_pill_button("RESET", Color(1.0, 0.24, 0.62, 0.72))
+	_reset_button = _make_pill_button("RESET", Color(0.88, 0.46, 0.70, 0.60))
 	_reset_button.pressed.connect(_on_reset_pressed)
 	header.add_child(_reset_button)
 
@@ -184,8 +186,8 @@ func _build_hud_panel() -> PanelContainer:
 	_energy_label.text = "0"
 	_energy_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_energy_label.add_theme_font_size_override("font_size", 66)
-	_energy_label.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0))
-	_energy_label.add_theme_color_override("font_shadow_color", Color(1.0, 0.18, 0.62, 0.55))
+	_energy_label.add_theme_color_override("font_color", Color(0.94, 0.97, 0.99, 1.0))
+	_energy_label.add_theme_color_override("font_shadow_color", Color(0.82, 0.36, 0.66, 0.35))
 	_energy_label.add_theme_constant_override("shadow_offset_x", 0)
 	_energy_label.add_theme_constant_override("shadow_offset_y", 3)
 	energy_box.add_child(_energy_label)
@@ -194,7 +196,7 @@ func _build_hud_panel() -> PanelContainer:
 	energy_caption.text = "E N E R G Y"
 	energy_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	energy_caption.add_theme_font_size_override("font_size", 15)
-	energy_caption.add_theme_color_override("font_color", Color(0.94, 0.68, 0.94, 0.78))
+	energy_caption.add_theme_color_override("font_color", Color(0.86, 0.72, 0.90, 0.76))
 	energy_box.add_child(energy_caption)
 
 	# Compact stats strip: EpsLabel • AltLabel • BestLabel
@@ -207,7 +209,7 @@ func _build_hud_panel() -> PanelContainer:
 	_eps_label.name = "EpsLabel"
 	_eps_label.text = "+0.0/s"
 	_eps_label.add_theme_font_size_override("font_size", 21)
-	_eps_label.add_theme_color_override("font_color", Color(0.22, 0.965, 1.0, 0.98))
+	_eps_label.add_theme_color_override("font_color", Color(0.50, 0.88, 0.94, 0.96))
 	stats_row.add_child(_eps_label)
 
 	stats_row.add_child(_make_stat_divider())
@@ -216,7 +218,7 @@ func _build_hud_panel() -> PanelContainer:
 	_alt_label.name = "AltLabel"
 	_alt_label.text = "ALT 0.0m"
 	_alt_label.add_theme_font_size_override("font_size", 21)
-	_alt_label.add_theme_color_override("font_color", Color(1.0, 0.66, 0.92, 0.98))
+	_alt_label.add_theme_color_override("font_color", Color(0.94, 0.70, 0.88, 0.96))
 	stats_row.add_child(_alt_label)
 
 	stats_row.add_child(_make_stat_divider())
@@ -480,7 +482,7 @@ func _process(delta: float) -> void:
 
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt)
-	_sync_backdrop_uniforms()
+	_sync_backdrop_uniforms(dt)
 	_refresh_ui(hud)
 
 	_autosave_timer += dt
@@ -489,14 +491,20 @@ func _process(delta: float) -> void:
 		_save_game()
 
 
-func _sync_backdrop_uniforms() -> void:
+func _sync_backdrop_uniforms(dt: float = 0.0) -> void:
 	if _backdrop_mat == null or _arena == null:
 		return
 	var cam_alt := _arena.get_camera_altitude()
-	var alt_norm := clampf(log(1.0 + cam_alt / 12.0) / 4.6, 0.0, 1.0)
-	var cam_scroll := fmod(cam_alt * 0.35, 10000.0)
-	_backdrop_mat.set_shader_parameter("altitude_norm", alt_norm)
-	_backdrop_mat.set_shader_parameter("camera_scroll", cam_scroll)
+	var target_alt := clampf(log(1.0 + cam_alt / 25.0) / 5.0, 0.0, 1.0)
+	var target_scroll := fmod(cam_alt * 0.25, 10000.0)
+	if dt <= 0.0:
+		_smooth_backdrop_alt = target_alt
+		_smooth_backdrop_scroll = target_scroll
+	else:
+		_smooth_backdrop_alt = lerpf(_smooth_backdrop_alt, target_alt, clampf(dt * 1.4, 0.0, 1.0))
+		_smooth_backdrop_scroll = lerpf(_smooth_backdrop_scroll, target_scroll, clampf(dt * 2.2, 0.0, 1.0))
+	_backdrop_mat.set_shader_parameter("altitude_norm", _smooth_backdrop_alt)
+	_backdrop_mat.set_shader_parameter("camera_scroll", _smooth_backdrop_scroll)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -521,11 +529,11 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_store_badge.visible = affordable_count > 0
 		_store_badge_label.text = str(affordable_count)
 		if affordable_count > 0:
-			_store_btn_normal.bg_color = Color(0.07, 0.16, 0.28, 0.94)
-			_store_btn_normal.border_color = Color(0.0, 0.96, 1.0, 0.96)
+			_store_btn_normal.bg_color = Color(0.08, 0.16, 0.26, 0.92)
+			_store_btn_normal.border_color = Color(0.46, 0.86, 0.92, 0.88)
 		else:
-			_store_btn_normal.bg_color = Color(0.09, 0.035, 0.19, 0.88)
-			_store_btn_normal.border_color = Color(0.95, 0.24, 0.68, 0.72)
+			_store_btn_normal.bg_color = Color(0.10, 0.05, 0.20, 0.86)
+			_store_btn_normal.border_color = Color(0.84, 0.44, 0.72, 0.62)
 
 	if _store_window != null and _store_window.is_open():
 		_store_window.update_store(hud, _sim.get_upgrades())

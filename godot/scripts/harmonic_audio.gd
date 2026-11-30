@@ -3,14 +3,14 @@ extends Node
 
 const MIX_RATE := 22050.0
 const BUFFER_LENGTH := 0.08
-const MAX_VOICES := 8
-const BOUNCE_MIN_INTERVAL_SEC := 0.032
+const MAX_VOICES := 12
+const BOUNCE_MIN_INTERVAL_SEC := 0.045
+const VOICE_FADEOUT_SEC := 0.014
 
-# C major pentatonic across two+ octaves for lush harmonic wall chimes
+# Warm C major pentatonic across two octaves
 const PENTATONIC_HZ := [
-	261.63, 293.66, 329.63, 392.00, 440.00,
-	523.25, 587.33, 659.25, 783.99, 880.00,
-	1046.50
+	220.00, 261.63, 293.66, 329.63, 392.00,
+	440.00, 523.25, 587.33, 659.25, 783.99,
 ]
 
 var _player: AudioStreamPlayer
@@ -28,7 +28,7 @@ func _ready() -> void:
 	_player = AudioStreamPlayer.new()
 	_player.name = "SynthPlayer"
 	_player.stream = gen
-	_player.volume_db = -6.0
+	_player.volume_db = -8.5
 	add_child(_player)
 	if AudioServer.get_driver_name() != "Dummy":
 		_player.play()
@@ -44,7 +44,7 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	_elapsed_sec += delta
-	if _muted or not is_instance_valid(_player) or not _player.playing:
+	if not is_instance_valid(_player) or not _player.playing:
 		return
 
 	var raw_playback := _player.get_stream_playback()
@@ -56,9 +56,10 @@ func _process(delta: float) -> void:
 	if frames_available <= 0:
 		return
 
-	if _voices.is_empty():
-		# Keep buffer fed with silence only if needed? Pushing nothing outputs silence cleanly,
-		# and keeps CPU usage near zero when idle.
+	# Always feed silent frames when idle or muted to prevent buffer-underrun clicks
+	if _muted or _voices.is_empty():
+		for _i in range(frames_available):
+			playback.push_frame(Vector2.ZERO)
 		return
 
 	var inv_rate := 1.0 / MIX_RATE
@@ -73,33 +74,46 @@ func _process(delta: float) -> void:
 
 			var age: float = v["age"]
 			var duration: float = v["duration"]
+			var fade_rem: float = v["fade_out"]
 			if age >= duration:
 				_voices.remove_at(v_idx)
 				continue
+
+			var fade_gain := 1.0
+			if fade_rem >= 0.0:
+				fade_rem -= inv_rate
+				if fade_rem <= 0.0:
+					_voices.remove_at(v_idx)
+					continue
+				v["fade_out"] = fade_rem
+				fade_gain = clampf(fade_rem / VOICE_FADEOUT_SEC, 0.0, 1.0)
 
 			var freq: float = v["freq"]
 			var phase: float = v["phase"]
 			var amp: float = v["amp"]
 			var decay: float = v["decay"]
 			var harmonic_mix: float = v["harmonic_mix"]
+			var attack_sec: float = v["attack"]
 
-			var attack := minf(1.0, age / 0.006)
-			var env := attack * exp(-age * decay)
-			var wave := sin(phase) + harmonic_mix * sin(phase * 2.0) * exp(-age * (decay * 1.45))
+			var attack := minf(1.0, age / maxf(attack_sec, 0.002))
+			var env := attack * exp(-age * decay) * fade_gain
+			var wave := sin(phase) + harmonic_mix * sin(phase * 2.0) * exp(-age * (decay * 1.6))
 			sample += wave * amp * env
 
 			v["phase"] = fmod(phase + TAU * freq * inv_rate, TAU)
 			v["age"] = age + inv_rate
 
-		# Soft-clip limiter prevents any clipping with multiple simultaneous voices
-		sample = tanh(sample * 0.85) * 0.65
+		# Smooth soft-clip limiter
+		sample = tanh(sample * 0.80) * 0.60
 		playback.push_frame(Vector2(sample, sample))
 
 
 func set_muted(muted: bool) -> void:
 	_muted = muted
 	if _muted:
-		_voices.clear()
+		for v in _voices:
+			if float(v["fade_out"]) < 0.0:
+				v["fade_out"] = VOICE_FADEOUT_SEC
 
 
 func is_muted() -> bool:
@@ -117,28 +131,27 @@ func play_bounce(norm_pos: float, speed_ratio: float) -> void:
 	var note_idx := clampi(int(round(clamped_pos * float(PENTATONIC_HZ.size() - 1))), 0, PENTATONIC_HZ.size() - 1)
 	var freq: float = PENTATONIC_HZ[note_idx]
 	var spd := clampf(speed_ratio, 0.35, 1.8)
-	var amp := lerpf(0.14, 0.24, clampf(spd / 1.4, 0.0, 1.0))
-	var harmonic := lerpf(0.18, 0.36, clampf(spd / 1.5, 0.0, 1.0))
+	var amp := lerpf(0.11, 0.19, clampf(spd / 1.4, 0.0, 1.0))
+	var harmonic := lerpf(0.08, 0.18, clampf(spd / 1.5, 0.0, 1.0))
 
-	_spawn_voice(freq, amp, 0.38, 9.5, harmonic, 0.0)
+	_spawn_voice(freq, amp, 0.38, 8.5, harmonic, 0.0, 0.010)
 
 
 func play_tap() -> void:
 	if _muted:
 		return
-	# Lush glassy cosmic chord (root + fifth + octave shimmer)
-	_spawn_voice(196.00, 0.20, 0.55, 6.2, 0.22, 0.0)
-	_spawn_voice(293.66, 0.14, 0.48, 7.2, 0.20, 0.012)
-	_spawn_voice(392.00, 0.11, 0.45, 8.0, 0.26, 0.025)
+	# Warm, velvety lo-fi 2-voice sine pluck (smooth on rapid clicks)
+	_spawn_voice(220.00, 0.16, 0.42, 7.2, 0.10, 0.0, 0.010)
+	_spawn_voice(329.63, 0.10, 0.36, 8.2, 0.08, 0.010, 0.012)
 
 
 func play_upgrade() -> void:
 	if _muted:
 		return
-	# Crisp ascending pentatonic chime
-	_spawn_voice(523.25, 0.18, 0.34, 9.0, 0.24, 0.0)
-	_spawn_voice(659.25, 0.17, 0.36, 8.5, 0.24, 0.055)
-	_spawn_voice(783.99, 0.19, 0.44, 7.5, 0.28, 0.110)
+	# Gentle ascending pastel chime
+	_spawn_voice(392.00, 0.14, 0.36, 8.2, 0.12, 0.0, 0.010)
+	_spawn_voice(523.25, 0.14, 0.38, 7.8, 0.12, 0.055, 0.010)
+	_spawn_voice(659.25, 0.15, 0.46, 7.0, 0.14, 0.110, 0.010)
 
 
 func _spawn_voice(
@@ -147,10 +160,18 @@ func _spawn_voice(
 	duration: float,
 	decay: float,
 	harmonic_mix: float,
-	delay: float
+	delay: float,
+	attack: float = 0.008
 ) -> void:
-	if _voices.size() >= MAX_VOICES:
-		_voices.pop_front()
+	var active_count := 0
+	for v in _voices:
+		if float(v["fade_out"]) < 0.0:
+			active_count += 1
+	if active_count >= MAX_VOICES:
+		for v in _voices:
+			if float(v["fade_out"]) < 0.0:
+				v["fade_out"] = VOICE_FADEOUT_SEC
+				break
 	_voices.append({
 		"freq": freq,
 		"phase": 0.0,
@@ -160,4 +181,6 @@ func _spawn_voice(
 		"decay": decay,
 		"harmonic_mix": harmonic_mix,
 		"delay": delay,
+		"attack": attack,
+		"fade_out": -1.0,
 	})

@@ -19,7 +19,7 @@ float star_layer(vec2 uv, float scale, float density, float t) {
 	}
 	vec2 offset = vec2(hash21(id + 13.7), hash21(id + 29.3)) - 0.5;
 	float d = length(gv - offset * 0.65);
-	float twinkle = 0.62 + 0.38 * sin(t * (1.2 + n * 2.4) + n * 6.28318);
+	float twinkle = 0.84 + 0.16 * sin(t * (0.45 + n * 0.85) + n * 6.28318);
 	float core = 1.0 - smoothstep(0.0, 0.08, d);
 	return core * twinkle * smoothstep(density, 1.0, n);
 }
@@ -28,121 +28,116 @@ void fragment() {
 	vec2 uv = UV;
 	float t = TIME * time_scale;
 	float alt = clamp(altitude_norm, 0.0, 1.0);
-	float horizon_y = 0.62 + alt * 0.56;
 
-	// 1. Twilight Vaporwave Sky shifting toward deep astral ultraviolet at high altitude
+	// Calm, anchored horizon with gentle drift at high altitude (zero rapid bobbing)
+	float horizon_y = 0.64 + alt * 0.16;
+
+	// 1. Lo-Fi Pastel Vaporwave Sky (velvety plum -> twilight lavender -> dusty rose -> sunset peach)
 	float sky_t = clamp(uv.y / horizon_y, 0.0, 1.0);
-	vec3 sky_top = mix(vec3(0.040, 0.016, 0.120), vec3(0.014, 0.006, 0.058), alt);
-	vec3 sky_purple = mix(vec3(0.145, 0.043, 0.290), vec3(0.068, 0.020, 0.175), alt);
-	vec3 sky_magenta = mix(vec3(0.390, 0.086, 0.360), vec3(0.165, 0.036, 0.245), alt);
-	vec3 sky_horizon = mix(vec3(0.950, 0.240, 0.560), vec3(0.440, 0.110, 0.390), alt * 0.72);
+	vec3 sky_top = mix(vec3(0.055, 0.036, 0.115), vec3(0.028, 0.018, 0.075), alt);
+	vec3 sky_purple = mix(vec3(0.140, 0.075, 0.240), vec3(0.082, 0.045, 0.175), alt);
+	vec3 sky_rose = mix(vec3(0.320, 0.135, 0.310), vec3(0.185, 0.080, 0.245), alt);
+	vec3 sky_horizon = mix(vec3(0.680, 0.300, 0.480), vec3(0.380, 0.170, 0.350), alt * 0.65);
 
 	vec3 sky = mix(sky_top, sky_purple, smoothstep(0.0, 0.42, sky_t));
-	sky = mix(sky, sky_magenta, smoothstep(0.38, 0.78, sky_t));
-	sky = mix(sky, sky_horizon, smoothstep(0.72, 1.0, sky_t) * 0.68);
+	sky = mix(sky, sky_rose, smoothstep(0.38, 0.78, sky_t));
+	sky = mix(sky, sky_horizon, smoothstep(0.72, 1.0, sky_t) * 0.48);
 
-	// Soft magenta/cyan high-altitude nebula sheen (altitude_norm > 0.25)
+	// Subtle pastel nebula wash at higher altitude
 	float nebula_strength = smoothstep(0.25, 0.90, alt);
 	if (nebula_strength > 0.001) {
-		float neb_y = uv.y - camera_scroll * 0.04;
-		float wave_a = sin(uv.x * 4.2 + neb_y * 3.1 + t * 0.18) * cos(uv.x * 2.3 - neb_y * 2.7);
-		float wave_b = sin(uv.x * 3.1 - neb_y * 4.4 - t * 0.14) * cos(uv.x * 5.0 + neb_y * 1.9);
-		float neb_cyan = smoothstep(-0.15, 0.85, wave_a) * 0.5 + 0.12;
-		float neb_mag = smoothstep(-0.10, 0.90, wave_b) * 0.5 + 0.12;
-		vec3 neb_col = vec3(0.04, 0.56, 0.86) * neb_cyan * 0.22 + vec3(0.78, 0.12, 0.56) * neb_mag * 0.24;
+		float neb_y = uv.y - camera_scroll * 0.01;
+		float wave_a = sin(uv.x * 3.4 + neb_y * 2.6 + t * 0.08) * cos(uv.x * 2.0 - neb_y * 2.2);
+		float wave_b = sin(uv.x * 2.6 - neb_y * 3.5 - t * 0.06) * cos(uv.x * 4.0 + neb_y * 1.6);
+		float neb_aqua = smoothstep(-0.15, 0.85, wave_a) * 0.45 + 0.08;
+		float neb_rose = smoothstep(-0.10, 0.90, wave_b) * 0.45 + 0.08;
+		vec3 neb_col = vec3(0.24, 0.54, 0.68) * neb_aqua * 0.14 + vec3(0.62, 0.28, 0.54) * neb_rose * 0.15;
 		sky += neb_col * nebula_strength;
 	}
 
-	// 2. Twinkling Sky Stars (scrolling downward cleanly as camera climbs)
+	// 2. Calm Twinkling Sky Stars (gentle slow parallax, zero strobing)
 	float star_mask = 1.0 - smoothstep(horizon_y - 0.20, horizon_y - 0.05, uv.y);
-	float star_boost = 1.0 + alt * 0.95;
-	vec2 far_uv = uv + vec2(t * 0.0018, -t * 0.0012 - camera_scroll * 0.08);
-	vec2 near_uv = uv + vec2(-t * 0.0025, t * 0.0015 - camera_scroll * 0.16);
-	float stars_far = star_layer(far_uv, 26.0, 0.91 - alt * 0.04, t);
-	float stars_near = star_layer(near_uv, 15.0, 0.94 - alt * 0.03, t * 1.3);
-	sky += vec3(0.55, 0.92, 1.0) * stars_far * 0.34 * star_boost * star_mask;
-	sky += vec3(1.0, 0.72, 0.96) * stars_near * 0.40 * star_boost * star_mask;
+	float star_boost = 1.0 + alt * 0.55;
+	vec2 far_uv = uv + vec2(t * 0.0008, -t * 0.0005 - camera_scroll * 0.015);
+	vec2 near_uv = uv + vec2(-t * 0.0011, t * 0.0007 - camera_scroll * 0.030);
+	float stars_far = star_layer(far_uv, 24.0, 0.92 - alt * 0.02, t);
+	float stars_near = star_layer(near_uv, 14.0, 0.945 - alt * 0.02, t * 1.1);
+	sky += vec3(0.64, 0.86, 0.94) * stars_far * 0.26 * star_boost * star_mask;
+	sky += vec3(0.94, 0.78, 0.92) * stars_near * 0.30 * star_boost * star_mask;
 
-	// 3. Iconic Striped Retro Sun drifting downward past the camera as you soar
-	vec2 sun_center = vec2(0.5, 0.43 + alt * 0.52);
+	// 3. Soft Pastel Striped Retro Sun
+	vec2 sun_center = vec2(0.5, 0.44 + alt * 0.14);
 	vec2 sun_delta = (uv - sun_center) * vec2(1.0, 1.65);
 	float sun_d = length(sun_delta);
-	float sun_r = 0.24;
+	float sun_r = 0.23;
 
-	// Soft atmospheric sunset bloom behind the sun
-	float sun_bloom = exp(-sun_d * sun_d * 10.5);
-	sky += vec3(1.0, 0.32, 0.50) * sun_bloom * (0.34 * (1.0 - alt * 0.45));
+	float sun_bloom = exp(-sun_d * sun_d * 9.5);
+	sky += vec3(0.84, 0.42, 0.56) * sun_bloom * (0.22 * (1.0 - alt * 0.30));
 
-	// Sun disc with vertical golden-amber -> coral-orange -> hot-magenta gradient
-	float disc_edge = 1.0 - smoothstep(sun_r - 0.006, sun_r + 0.006, sun_d);
+	float disc_edge = 1.0 - smoothstep(sun_r - 0.008, sun_r + 0.008, sun_d);
 	float sun_v = clamp((uv.y - (sun_center.y - sun_r / 1.65)) / ((2.0 * sun_r) / 1.65), 0.0, 1.0);
-	vec3 sun_top = vec3(1.0, 0.820, 0.400);
-	vec3 sun_mid = vec3(1.0, 0.420, 0.420);
-	vec3 sun_bot = vec3(1.0, 0.165, 0.616);
+	vec3 sun_top = vec3(0.98, 0.82, 0.56);
+	vec3 sun_mid = vec3(0.94, 0.54, 0.58);
+	vec3 sun_bot = vec3(0.82, 0.34, 0.62);
 	vec3 sun_col = mix(sun_top, sun_mid, smoothstep(0.0, 0.52, sun_v));
 	sun_col = mix(sun_col, sun_bot, smoothstep(0.48, 1.0, sun_v));
 
-	// Classic horizontal vaporwave cutout stripes across the lower half (uv.y > sun_center.y)
-	float lower_half = smoothstep(sun_center.y, sun_center.y + 0.015, uv.y);
+	// Smooth horizontal cutout stripes across the lower half
+	float lower_half = smoothstep(sun_center.y, sun_center.y + 0.018, uv.y);
 	float lower_prog = clamp((uv.y - sun_center.y) / (sun_r / 1.65), 0.0, 1.0);
-	float stripe_phase = lower_prog * 5.6;
+	float stripe_phase = lower_prog * 5.2;
 	float stripe_f = fract(stripe_phase);
 	float stripe_dist = abs(stripe_f - 0.5);
-	float gap_half = mix(0.05, 0.28, smoothstep(0.05, 0.95, lower_prog));
-	float stripe_aa = 0.04;
+	float gap_half = mix(0.05, 0.26, smoothstep(0.05, 0.95, lower_prog));
+	float stripe_aa = 0.045;
 	float stripe_cut = 1.0 - smoothstep(gap_half - stripe_aa, gap_half + stripe_aa, stripe_dist);
 	float stripe_mask = 1.0 - lower_half * stripe_cut;
 
 	float above_horizon = 1.0 - smoothstep(horizon_y - 0.015, horizon_y, uv.y);
 	float sun_mask = disc_edge * stripe_mask * above_horizon;
-	sky = mix(sky, sun_col, sun_mask * 0.58);
+	sky = mix(sky, sun_col, sun_mask * 0.46);
 
-	// 4. Scrolling 3D Perspective Neon Grid (uv.y >= horizon_y)
+	// 4. Dreamy, Slow Lo-Fi Perspective Grid (low saturation & gentle drift — zero chromostereopsis)
 	float ground_dy = max(uv.y - horizon_y, 0.004);
 	float ground_span = max(1.0 - horizon_y, 0.001);
 	float ground_t = clamp((uv.y - horizon_y) / ground_span, 0.0, 1.0);
-	vec3 ground_near = vec3(0.086, 0.027, 0.169);
-	vec3 ground_far = vec3(0.035, 0.012, 0.094);
+	vec3 ground_near = vec3(0.095, 0.048, 0.165);
+	vec3 ground_far = vec3(0.045, 0.024, 0.095);
 	vec3 ground = mix(ground_near, ground_far, smoothstep(0.0, 0.85, ground_t));
 
 	float z = 0.18 / ground_dy;
-	float gx = (uv.x - 0.5) * z * 2.6;
-	float gz = z - t * 0.85;
+	float gx = (uv.x - 0.5) * z * 2.4;
+	float gz = z - t * 0.12;
 
 	float cell_x = abs(fract(gx - 0.5) - 0.5);
 	float cell_z = abs(fract(gz - 0.5) - 0.5);
 
-	float aa_x = clamp(fwidth(gx) * 1.35, 0.015, 0.35);
-	float aa_z = clamp(fwidth(gz) * 1.35, 0.015, 0.35);
+	float aa_x = clamp(fwidth(gx) * 1.45, 0.02, 0.35);
+	float aa_z = clamp(fwidth(gz) * 1.45, 0.02, 0.35);
 
 	float line_x = 1.0 - smoothstep(0.015, 0.015 + aa_x, cell_x);
 	float line_z = 1.0 - smoothstep(0.015, 0.015 + aa_z, cell_z);
 
-	float horizon_fade = smoothstep(0.0, 0.07, uv.y - horizon_y);
-	vec3 col_grid_x = vec3(0.18, 0.82, 1.0);
-	vec3 col_grid_z = vec3(1.0, 0.165, 0.616);
+	float horizon_fade = smoothstep(0.0, 0.09, uv.y - horizon_y);
+	vec3 col_grid_x = vec3(0.45, 0.72, 0.86);
+	vec3 col_grid_z = vec3(0.72, 0.42, 0.68);
 
-	ground += col_grid_x * line_x * horizon_fade * 0.52;
-	ground += col_grid_z * line_z * horizon_fade * 0.46;
+	ground += col_grid_x * line_x * horizon_fade * 0.20;
+	ground += col_grid_z * line_z * horizon_fade * 0.18;
 
-	// Subtle purple-magenta haze near the horizon on the ground plane
-	ground += vec3(0.65, 0.14, 0.52) * exp(-ground_dy * 18.0) * 0.22;
+	// Soft twilight mist near horizon
+	ground += vec3(0.48, 0.20, 0.44) * exp(-ground_dy * 16.0) * 0.14;
 
-	// Blend sky and ground cleanly across the horizon
-	float is_ground = smoothstep(horizon_y - 0.004, horizon_y + 0.004, uv.y);
+	float is_ground = smoothstep(horizon_y - 0.005, horizon_y + 0.005, uv.y);
 	vec3 bg = mix(sky, ground, is_ground);
 
-	// 5. Glowing Neon Magenta-Cyan Horizon Line
+	// 5. Gentle Pastel Horizon Glow (no blinding laser bar, no moiré scanlines)
 	float h_dist = abs(uv.y - horizon_y);
-	float h_core = exp(-h_dist * 420.0);
-	float h_glow = exp(-h_dist * 55.0);
-	vec3 h_col = mix(vec3(1.0, 0.18, 0.62), vec3(0.0, 0.94, 1.0), 0.35 + 0.25 * sin(uv.x * 6.28318 + t * 0.4));
-	bg += h_col * h_glow * 0.36;
-	bg += mix(h_col, vec3(1.0, 0.88, 0.98), 0.55) * h_core * 0.72;
-
-	// 6. Ultra-Subtle Scanline Sheen
-	float scanline = 0.965 + 0.035 * sin(FRAGCOORD.y * 1.6);
-	bg *= scanline;
+	float h_core = exp(-h_dist * 340.0);
+	float h_glow = exp(-h_dist * 45.0);
+	vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.15 * sin(uv.x * 3.14159 + t * 0.12));
+	bg += h_col * h_glow * 0.18;
+	bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.40) * h_core * 0.34;
 
 	COLOR = vec4(bg, 1.0);
 }

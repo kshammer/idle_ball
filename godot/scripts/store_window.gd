@@ -52,8 +52,8 @@ func _ensure_ui() -> void:
 	_modal_panel.custom_minimum_size = Vector2(460, 560)
 
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.08, 0.03, 0.17, 0.94)
-	panel_style.border_color = Color(0.98, 0.28, 0.70, 0.55)
+	panel_style.bg_color = Color(0.085, 0.045, 0.17, 0.94)
+	panel_style.border_color = Color(0.86, 0.44, 0.72, 0.50)
 	panel_style.border_width_left = 2
 	panel_style.border_width_top = 2
 	panel_style.border_width_right = 2
@@ -93,8 +93,8 @@ func _ensure_ui() -> void:
 	var energy_pill := PanelContainer.new()
 	energy_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var pill_style := StyleBoxFlat.new()
-	pill_style.bg_color = Color(0.06, 0.18, 0.30, 0.92)
-	pill_style.border_color = Color(0.0, 0.96, 1.0, 0.80)
+	pill_style.bg_color = Color(0.08, 0.17, 0.27, 0.92)
+	pill_style.border_color = Color(0.46, 0.86, 0.92, 0.72)
 	pill_style.border_width_left = 2
 	pill_style.border_width_top = 2
 	pill_style.border_width_right = 2
@@ -132,10 +132,10 @@ func _ensure_ui() -> void:
 	_close_button.pressed.connect(close_store)
 	header.add_child(_close_button)
 
-	# Crisp neon cyan-to-magenta divider rule
+	# Soft pastel aqua-to-rose divider rule
 	var div_grad := Gradient.new()
-	div_grad.set_color(0, Color(0.0, 0.96, 1.0, 0.78))
-	div_grad.set_color(1, Color(1.0, 0.18, 0.59, 0.78))
+	div_grad.set_color(0, Color(0.46, 0.86, 0.92, 0.62))
+	div_grad.set_color(1, Color(0.88, 0.46, 0.72, 0.62))
 	var div_tex := GradientTexture2D.new()
 	div_tex.gradient = div_grad
 	div_tex.width = 256

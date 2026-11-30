@@ -11,7 +11,7 @@ const MAX_LANDING_RIPPLES := 16
 const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
-const INITIAL_VIEW_SPAN_M := 12.0
+const INITIAL_VIEW_SPAN_M := 16.0
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
@@ -121,17 +121,19 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_trampoline_flex = float(hud.get("trampoline_flex", 0.0))
 
 	if dt > 0.0:
-		var target_span := maxf(INITIAL_VIEW_SPAN_M, INITIAL_VIEW_SPAN_M + 0.36 * _altitude + 0.14 * absf(_velocity_y))
-		_view_span_m = lerpf(_view_span_m, target_span, clampf(dt * 4.5, 0.0, 1.0))
-		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.48)
-		_camera_alt_m = lerpf(_camera_alt_m, target_cam, clampf(dt * 8.0, 0.0, 1.0))
+		# Keep zoom steady during bounces (zero velocity-based accordion breathing!)
+		var tier_span := maxf(16.0, 14.0 + _best_altitude * 0.45)
+		var target_span := maxf(tier_span, _altitude * 0.72)
+		_view_span_m = lerpf(_view_span_m, target_span, clampf(dt * 1.2, 0.0, 1.0))
+		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.58)
+		_camera_alt_m = lerpf(_camera_alt_m, target_cam, clampf(dt * 3.6, 0.0, 1.0))
 
 		if _has_tapped and _hint_alpha > 0.0:
-			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.5)
+			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.0)
 
-		_floor_impact_glow = maxf(0.0, _floor_impact_glow - dt * 3.0)
-		_empty_charge_flash = maxf(0.0, _empty_charge_flash - dt * 2.4)
-		_charge_refill_flash = maxf(0.0, _charge_refill_flash - dt * 2.2)
+		_floor_impact_glow = maxf(0.0, _floor_impact_glow - dt * 2.0)
+		_empty_charge_flash = maxf(0.0, _empty_charge_flash - dt * 2.0)
+		_charge_refill_flash = maxf(0.0, _charge_refill_flash - dt * 1.8)
 
 		_trail_alts.append(_altitude)
 		if _trail_alts.size() > MAX_TRAIL_POINTS:
@@ -147,7 +149,7 @@ func add_pulse(pulse: Dictionary) -> void:
 		return
 
 	if not bool(pulse.get("succeeded", false)):
-		_empty_charge_flash = 1.0
+		_empty_charge_flash = 0.65
 		return
 
 	var is_auto := bool(pulse.get("is_auto", false))
@@ -166,14 +168,14 @@ func add_pulse(pulse: Dictionary) -> void:
 
 	var energy_label := String(pulse.get("energy_label", ""))
 	if not energy_label.is_empty():
-		var col := Color(0.76, 0.56, 1.0, 1.0) if is_auto else Color(0.0, 0.96, 1.0, 1.0)
+		var col := Color(0.76, 0.62, 0.96, 1.0) if is_auto else Color(0.48, 0.88, 0.94, 1.0)
 		_spawn_popup(alt, energy_label, col, 0.72, 20.0, 1.0)
 
 
 func add_landings(landings: Array) -> void:
 	for landing in landings:
-		_floor_impact_glow = 1.0
-		_charge_refill_flash = 1.0
+		_floor_impact_glow = 0.55
+		_charge_refill_flash = 0.55
 
 		if _landing_ripples.size() >= MAX_LANDING_RIPPLES:
 			_landing_ripples.pop_front()
@@ -350,7 +352,7 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 	draw_line(
 		Vector2(cx, rect.position.y + 12.0),
 		Vector2(cx, rect.position.y + rect.size.y * 0.84),
-		Color(0.0, 0.96, 1.0, 0.045),
+		Color(0.55, 0.82, 0.92, 0.035),
 		1.0
 	)
 
@@ -370,19 +372,19 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 		guard += 1
 		var y := _alt_to_y(rect, alt)
 		if y >= top_y and y <= bot_y:
-			# Faint cross-sky horizon guide tick
+			# Calm low-contrast sky guide hairline
 			draw_line(
 				Vector2(rect.position.x + rect.size.x * 0.14, y),
 				Vector2(right_x - 24.0, y),
-				Color(0.68, 0.56, 1.0, 0.055),
+				Color(0.70, 0.62, 0.92, 0.04),
 				1.0
 			)
-			# Crisp neon right-edge tick mark
+			# Soft pastel right-edge tick mark
 			draw_line(
-				Vector2(right_x - 20.0, y),
+				Vector2(right_x - 18.0, y),
 				Vector2(right_x, y),
-				Color(0.0, 0.96, 1.0, 0.62),
-				2.0,
+				Color(0.48, 0.84, 0.92, 0.36),
+				1.8,
 				true
 			)
 			if font != null:
@@ -390,12 +392,12 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 				var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, label_size).x
 				draw_string(
 					font,
-					Vector2(right_x - 28.0 - tw, y + label_size * 0.34),
+					Vector2(right_x - 26.0 - tw, y + label_size * 0.34),
 					txt,
 					HORIZONTAL_ALIGNMENT_LEFT,
 					-1,
 					label_size,
-					Color(0.76, 0.94, 1.0, 0.72)
+					Color(0.76, 0.86, 0.94, 0.56)
 				)
 		alt += step
 
@@ -409,11 +411,11 @@ func _draw_best_record_line(rect: Rect2, font: Font, min_dim: float) -> void:
 
 	var lx := rect.position.x + rect.size.x * 0.06
 	var rx := rect.position.x + rect.size.x * 0.90
-	var gold_glow := Color(1.0, 0.82, 0.40, 0.24)
-	var gold_line := Color(1.0, 0.82, 0.40, 0.86)
+	var gold_glow := Color(0.96, 0.78, 0.50, 0.14)
+	var gold_line := Color(0.96, 0.78, 0.50, 0.62)
 
-	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_glow, 7.0, true)
-	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_line, 2.0, true)
+	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_glow, 5.0, true)
+	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_line, 1.8, true)
 
 	if font != null:
 		var tag := "BEST " + _best_altitude_text
@@ -425,7 +427,7 @@ func _draw_best_record_line(rect: Rect2, font: Font, min_dim: float) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			font_sz,
-			Color(1.0, 0.88, 0.52, 0.96)
+			Color(0.98, 0.84, 0.58, 0.84)
 		)
 
 
@@ -437,16 +439,16 @@ func _draw_floor_bar(rect: Rect2, ground_y: float) -> void:
 	var impact := _floor_impact_glow
 
 	var below_rect := Rect2(p0, Vector2(p1.x - p0.x, maxf(16.0, rect.size.y * 0.024)))
-	draw_rect(below_rect, Color(1.0, 0.18, 0.59, 0.11 + 0.18 * impact), true)
+	draw_rect(below_rect, Color(0.88, 0.44, 0.70, 0.08 + 0.10 * impact), true)
 
-	draw_line(p0, p1, Color(1.0, 0.18, 0.59, 0.26 + 0.30 * impact), 16.0, true)
-	draw_line(p0, p1, Color(1.0, 0.44, 0.80, 0.60 + 0.32 * impact), 7.0, true)
-	draw_line(p0, p1, Color(1.0, 0.90, 0.97, 0.92 + 0.08 * impact), 2.5, true)
+	draw_line(p0, p1, Color(0.88, 0.44, 0.70, 0.18 + 0.16 * impact), 14.0, true)
+	draw_line(p0, p1, Color(0.92, 0.58, 0.80, 0.52 + 0.20 * impact), 6.0, true)
+	draw_line(p0, p1, Color(0.98, 0.90, 0.96, 0.84 + 0.08 * impact), 2.2, true)
 
 	for cap in [p0, p1]:
-		draw_line(cap + Vector2(0.0, -7.0), cap + Vector2(0.0, 7.0), Color(0.0, 0.96, 1.0, 0.85 + 0.15 * impact), 2.5, true)
-		draw_circle(cap, 6.0, Color(0.0, 0.96, 1.0, 0.36 + 0.42 * impact))
-		draw_circle(cap, 3.0, Color(0.92, 0.99, 1.0, 0.96))
+		draw_line(cap + Vector2(0.0, -6.0), cap + Vector2(0.0, 6.0), Color(0.46, 0.86, 0.92, 0.70 + 0.15 * impact), 2.2, true)
+		draw_circle(cap, 5.5, Color(0.46, 0.86, 0.92, 0.24 + 0.22 * impact))
+		draw_circle(cap, 2.8, Color(0.92, 0.97, 0.99, 0.88))
 
 
 func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
@@ -469,12 +471,12 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
 		var pt := (omt * omt) * left_top + (2.0 * omt * t) * ctrl + (t * t) * right_top
 		curve_pts.append(pt)
 
-	# Magenta-to-cyan translucent energy fill beneath elastic band
+	# Soft dusty-rose to seafoam translucent energy fill beneath elastic band
 	var poly := PackedVector2Array()
 	var poly_colors := PackedColorArray()
-	var sheen_alpha := 0.13 + 0.20 * impact + 0.08 * clampf(absf(_trampoline_flex), 0.0, 1.0)
-	var top_fill := Color(1.0, 0.18, 0.59, sheen_alpha)
-	var bot_fill := Color(0.0, 0.96, 1.0, sheen_alpha * 0.40)
+	var sheen_alpha := 0.10 + 0.10 * impact + 0.05 * clampf(absf(_trampoline_flex), 0.0, 1.0)
+	var top_fill := Color(0.88, 0.44, 0.72, sheen_alpha)
+	var bot_fill := Color(0.44, 0.84, 0.92, sheen_alpha * 0.35)
 	for pt in curve_pts:
 		poly.append(pt)
 		poly_colors.append(top_fill)
@@ -484,23 +486,23 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
 	poly_colors.append(bot_fill)
 	draw_polygon(poly, poly_colors)
 
-	# Glowing hot-magenta anchor posts with coil rings
+	# Soft pastel rose-lavender anchor posts with coil rings
 	for leg in [[left_top, left_base], [right_top, right_base]]:
 		var a: Vector2 = leg[0]
 		var b: Vector2 = leg[1]
-		draw_line(a, b, Color(1.0, 0.24, 0.68, 0.34 + 0.34 * impact), 11.0, true)
-		draw_line(a, b, Color(1.0, 0.56, 0.84, 0.90), 3.0, true)
+		draw_line(a, b, Color(0.88, 0.46, 0.74, 0.22 + 0.18 * impact), 10.0, true)
+		draw_line(a, b, Color(0.92, 0.66, 0.84, 0.80), 2.8, true)
 		for ring_frac in [0.28, 0.54, 0.80]:
 			var ring_y := lerpf(a.y, b.y, ring_frac)
-			draw_line(Vector2(a.x - 6.0, ring_y), Vector2(a.x + 6.0, ring_y), Color(1.0, 0.24, 0.68, 0.88), 2.2, true)
-		draw_circle(a, 7.5, Color(0.0, 0.96, 1.0, 0.48 + 0.38 * impact))
-		draw_circle(a, 3.5, Color(0.95, 0.99, 1.0, 0.98))
-		draw_circle(b, 5.0, Color(1.0, 0.24, 0.68, 0.78))
+			draw_line(Vector2(a.x - 5.5, ring_y), Vector2(a.x + 5.5, ring_y), Color(0.88, 0.48, 0.74, 0.72), 2.0, true)
+		draw_circle(a, 6.5, Color(0.46, 0.86, 0.92, 0.32 + 0.20 * impact))
+		draw_circle(a, 3.0, Color(0.94, 0.98, 0.99, 0.90))
+		draw_circle(b, 4.5, Color(0.88, 0.46, 0.74, 0.62))
 
-	# 24-segment glowing cyan/magenta Bezier elastic band
-	draw_polyline(curve_pts, Color(1.0, 0.18, 0.64, 0.30 + 0.34 * impact), 18.0, true)
-	draw_polyline(curve_pts, Color(0.0, 0.96, 1.0, 0.68 + 0.28 * impact), 7.5, true)
-	draw_polyline(curve_pts, Color(0.92, 0.99, 1.0, 0.94 + 0.06 * impact), 2.8, true)
+	# 24-segment glowing pastel aqua/rose Bezier elastic band
+	draw_polyline(curve_pts, Color(0.88, 0.44, 0.72, 0.20 + 0.16 * impact), 15.0, true)
+	draw_polyline(curve_pts, Color(0.46, 0.86, 0.92, 0.58 + 0.18 * impact), 6.5, true)
+	draw_polyline(curve_pts, Color(0.92, 0.97, 0.99, 0.86 + 0.08 * impact), 2.4, true)
 
 
 func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
@@ -509,14 +511,14 @@ func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
 		var ease_t := 1.0 - pow(1.0 - t, 2.5)
 		var center := Vector2(cx, _alt_to_y(rect, float(r["altitude"])))
 		var is_tramp := bool(r["used_trampoline"])
-		var max_rad := min_dim * (0.28 if is_tramp else 0.20)
-		var outer_col := Color(0.0, 0.96, 1.0, (1.0 - t) * 0.72)
-		var inner_col := Color(1.0, 0.18, 0.59, (1.0 - t) * 0.62)
+		var max_rad := min_dim * (0.25 if is_tramp else 0.18)
+		var outer_col := Color(0.46, 0.86, 0.92, (1.0 - t) * 0.44)
+		var inner_col := Color(0.90, 0.48, 0.74, (1.0 - t) * 0.36)
 
-		draw_arc(center, max_rad * (0.15 + 0.85 * ease_t), PI, TAU, 36, outer_col, 3.0, true)
-		if t > 0.10:
-			var t2 := clampf((t - 0.10) / 0.90, 0.0, 1.0)
-			draw_arc(center, max_rad * 0.68 * t2, PI, TAU, 32, inner_col, 2.2, true)
+		draw_arc(center, max_rad * (0.15 + 0.85 * ease_t), PI, TAU, 36, outer_col, 2.4, true)
+		if t > 0.12:
+			var t2 := clampf((t - 0.12) / 0.88, 0.0, 1.0)
+			draw_arc(center, max_rad * 0.68 * t2, PI, TAU, 32, inner_col, 1.8, true)
 
 
 func _draw_thruster_rings(rect: Rect2, cx: float, orb_r: float, min_dim: float) -> void:
@@ -527,15 +529,15 @@ func _draw_thruster_rings(rect: Rect2, cx: float, orb_r: float, min_dim: float) 
 		var center := Vector2(cx, _alt_to_y(rect, alt) - orb_r * 0.4)
 		var is_auto := bool(ring["is_auto"])
 
-		var primary := Color(0.76, 0.46, 1.0, 1.0) if is_auto else Color(0.0, 0.96, 1.0, 1.0)
-		var secondary := Color(1.0, 0.82, 0.38, 1.0) if is_auto else Color(1.0, 0.18, 0.59, 1.0)
+		var primary := Color(0.74, 0.60, 0.96, 1.0) if is_auto else Color(0.46, 0.88, 0.94, 1.0)
+		var secondary := Color(0.96, 0.78, 0.52, 1.0) if is_auto else Color(0.90, 0.48, 0.74, 1.0)
 
-		var max_r := min_dim * (0.14 if is_auto else 0.19)
-		var r_outer := max_r * (0.18 + 0.82 * ease_t)
+		var max_r := min_dim * (0.12 if is_auto else 0.16)
+		var r_outer := max_r * (0.20 + 0.80 * ease_t)
 		var r_inner := r_outer * 0.70
 
-		draw_arc(center, r_outer, 0.0, TAU, 40, Color(primary.r, primary.g, primary.b, (1.0 - t) * 0.78), 3.0, true)
-		draw_arc(center, r_inner, 0.0, TAU, 36, Color(secondary.r, secondary.g, secondary.b, (1.0 - t) * 0.62), 2.0, true)
+		draw_arc(center, r_outer, 0.0, TAU, 40, Color(primary.r, primary.g, primary.b, (1.0 - t) * 0.46), 2.2, true)
+		draw_arc(center, r_inner, 0.0, TAU, 36, Color(secondary.r, secondary.g, secondary.b, (1.0 - t) * 0.34), 1.6, true)
 
 
 func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
@@ -543,32 +545,32 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 	if count < 2:
 		return
 
-	var col_tail := Color(1.0, 0.18, 0.59, 1.0)
-	var col_head := Color(0.0, 0.96, 1.0, 1.0)
+	var col_tail := Color(0.88, 0.46, 0.74, 1.0)
+	var col_head := Color(0.46, 0.88, 0.94, 1.0)
 	for i in range(count - 1):
 		var frac := float(i + 1) / float(count)
 		var p0 := Vector2(cx, _alt_to_y(rect, _trail_alts[i]) - orb_r)
 		var p1 := Vector2(cx, _alt_to_y(rect, _trail_alts[i + 1]) - orb_r)
 		var seg_col := col_tail.lerp(col_head, frac)
-		var width := maxf(1.8, orb_r * 1.15 * frac * frac)
-		var alpha := 0.46 * frac * frac
+		var width := maxf(1.6, orb_r * 1.05 * frac * frac)
+		var alpha := 0.34 * frac * frac
 		draw_line(p0, p1, Color(seg_col.r, seg_col.g, seg_col.b, alpha), width, true)
 
 
 func _draw_hero_orb(center: Vector2, orb_r: float) -> void:
-	var outer_r := orb_r * (2.65 + 0.55 * _flash + 0.35 * minf(_boost, 1.0))
-	var mid_r := orb_r * (1.48 + 0.25 * _flash)
+	var outer_r := orb_r * (2.35 + 0.25 * _flash + 0.18 * minf(_boost, 1.0))
+	var mid_r := orb_r * (1.40 + 0.12 * _flash)
 
-	# Hot-magenta outer bloom, electric-cyan mid halo, bright cyan-pink body, luminous white core
-	draw_circle(center, outer_r, Color(1.0, 0.18, 0.62, 0.16 + 0.14 * _flash))
-	draw_circle(center, mid_r, Color(0.0, 0.96, 1.0, 0.36 + 0.24 * _flash))
-	draw_circle(center, orb_r, Color(0.24, 0.94, 1.0, 1.0).lerp(Color(1.0, 0.38, 0.80, 1.0), 0.35))
-	draw_circle(center, orb_r * 0.56, Color(0.98, 0.99, 1.0, 0.97))
+	# Calm, soft pastel lo-fi Vaporwave orb (zero harsh strobing)
+	draw_circle(center, outer_r, Color(0.88, 0.46, 0.74, 0.11 + 0.06 * _flash))
+	draw_circle(center, mid_r, Color(0.46, 0.88, 0.94, 0.26 + 0.10 * _flash))
+	draw_circle(center, orb_r, Color(0.50, 0.88, 0.94, 1.0).lerp(Color(0.94, 0.56, 0.80, 1.0), 0.36))
+	draw_circle(center, orb_r * 0.54, Color(0.96, 0.97, 0.99, 0.92))
 
-	if _boost > 0.05 or _flash > 0.05:
-		var flare_alpha := clampf(_flash * 0.85 + minf(_boost, 1.0) * 0.48, 0.0, 0.94)
-		var flare_r := orb_r * (1.58 + 0.45 * _flash + 0.22 * minf(_boost, 1.0))
-		draw_arc(center, flare_r, 0.0, TAU, 32, Color(0.86, 0.98, 1.0, flare_alpha), 2.4, true)
+	if _boost > 0.08 or _flash > 0.08:
+		var flare_alpha := clampf(_flash * 0.32 + minf(_boost, 1.0) * 0.22, 0.0, 0.40)
+		var flare_r := orb_r * (1.48 + 0.22 * _flash + 0.14 * minf(_boost, 1.0))
+		draw_arc(center, flare_r, 0.0, TAU, 32, Color(0.86, 0.94, 0.98, flare_alpha), 1.8, true)
 
 
 func _draw_peak_banners(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: float) -> void:
@@ -659,7 +661,7 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 		)
 		var count_txt := "%d / %d" % [current_charge, _max_charge]
 		var count_w := font.get_string_size(count_txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, micro_sz).x
-		var count_col := Color(1.0, 0.36, 0.42, 1.0) if _empty_charge_flash > 0.05 else Color(0.22, 0.96, 1.0, 0.95)
+		var count_col := Color(0.94, 0.52, 0.60, 1.0) if _empty_charge_flash > 0.05 else Color(0.54, 0.88, 0.94, 0.92)
 		draw_string(
 			font,
 			Vector2(bar_x + bar_w - count_w, label_y),
@@ -680,25 +682,25 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 				HORIZONTAL_ALIGNMENT_LEFT,
 				-1,
 				micro_sz,
-				Color(1.0, 0.32, 0.40, _empty_charge_flash)
+				Color(0.94, 0.54, 0.62, _empty_charge_flash)
 			)
 
-	# Outer container frame with refill / empty-flash border feedback
+	# Outer container frame with gentle refill / empty-flash border feedback
 	var frame_rect := Rect2(bar_x - 5.0, bar_top - 4.0, bar_w + 10.0, bar_h + 8.0)
-	var border_col := Color(0.54, 0.24, 0.72, 0.65)
+	var border_col := Color(0.54, 0.34, 0.68, 0.55)
 	if _empty_charge_flash > 0.02:
-		border_col = border_col.lerp(Color(1.0, 0.24, 0.36, 1.0), _empty_charge_flash)
+		border_col = border_col.lerp(Color(0.92, 0.46, 0.56, 0.92), _empty_charge_flash)
 	elif _charge_refill_flash > 0.02:
-		border_col = border_col.lerp(Color(0.0, 0.98, 1.0, 1.0), _charge_refill_flash)
+		border_col = border_col.lerp(Color(0.48, 0.88, 0.94, 0.90), _charge_refill_flash)
 
-	_bar_bg_style.bg_color = Color(0.06, 0.02, 0.14, 0.84)
+	_bar_bg_style.bg_color = Color(0.07, 0.04, 0.15, 0.82)
 	_bar_bg_style.border_color = border_col
 	draw_style_box(_bar_bg_style, frame_rect)
 
-	var cyan := Color(0.0, 0.96, 1.0, 0.96)
-	var magenta := Color(1.0, 0.20, 0.62, 0.96)
-	var empty_bg := Color(0.14, 0.05, 0.24, 0.92)
-	var empty_border := Color(0.36, 0.18, 0.52, 0.55)
+	var cyan := Color(0.44, 0.84, 0.92, 0.90)
+	var magenta := Color(0.88, 0.46, 0.74, 0.90)
+	var empty_bg := Color(0.14, 0.07, 0.23, 0.88)
+	var empty_border := Color(0.38, 0.24, 0.52, 0.48)
 
 	if _max_charge <= 12:
 		var gap := 6.0
@@ -710,15 +712,15 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 				var frac := float(i) / maxf(1.0, float(_max_charge - 1))
 				var fill_col := cyan.lerp(magenta, frac)
 				if _charge_refill_flash > 0.02:
-					fill_col = fill_col.lerp(Color(0.90, 0.99, 1.0, 1.0), _charge_refill_flash * 0.45)
+					fill_col = fill_col.lerp(Color(0.90, 0.96, 0.98, 1.0), _charge_refill_flash * 0.25)
 				_cell_style.bg_color = fill_col
-				_cell_style.border_color = fill_col.lightened(0.35)
+				_cell_style.border_color = fill_col.lightened(0.22)
 			else:
 				_cell_style.bg_color = empty_bg
 				_cell_style.border_color = empty_border
 			draw_style_box(_cell_style, cell_rect)
 	else:
-		# Smooth cyan->magenta progress bar with subtle tick dividers
+		# Smooth pastel aqua->rose progress bar with subtle tick dividers
 		var full_rect := Rect2(bar_x, bar_top, bar_w, bar_h)
 		_cell_style.bg_color = empty_bg
 		_cell_style.border_color = empty_border
@@ -730,9 +732,9 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 			var fill_rect := Rect2(bar_x, bar_top, fill_w, bar_h)
 			var fill_col := cyan.lerp(magenta, ratio * 0.75)
 			if _charge_refill_flash > 0.02:
-				fill_col = fill_col.lerp(Color(0.90, 0.99, 1.0, 1.0), _charge_refill_flash * 0.45)
+				fill_col = fill_col.lerp(Color(0.90, 0.96, 0.98, 1.0), _charge_refill_flash * 0.25)
 			_cell_style.bg_color = fill_col
-			_cell_style.border_color = fill_col.lightened(0.30)
+			_cell_style.border_color = fill_col.lightened(0.20)
 			draw_style_box(_cell_style, fill_rect)
 
 		for i in range(1, _max_charge):
