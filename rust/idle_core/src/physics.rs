@@ -25,10 +25,10 @@ pub fn effective_gravity(altitude: f64, velocity_y: f64) -> f64 {
 }
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
-const SPRING_STIFFNESS: f32 = 140.0;
-const SPRING_DAMPING: f32 = 14.0;
+const SPRING_STIFFNESS: f32 = 230.0;
+const SPRING_DAMPING: f32 = 7.0;
 const MAX_SPRING_SUBSTEP: f32 = 0.005;
-const CATCH_DURATION_SECS: f32 = 0.105;
+const CATCH_DURATION_SECS: f32 = 0.135;
 
 /// Chamber physics mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,9 +156,9 @@ pub(crate) fn complete_catapult(
     catch.timer = 0.0;
     orb.trampoline_contact = 0.0;
     orb.velocity_y = catch.pending_launch_speed;
-    orb.squash_x = 0.76;
+    orb.squash_x = 0.68;
     *trampoline_flex = 0.0;
-    *trampoline_flex_vel = -8.5;
+    *trampoline_flex_vel = -15.5;
     if booster_rocket_level >= 1 && rocket_burn_duration > 0.0 {
         orb.rocket_burn_remaining = rocket_burn_duration;
         orb.rocket_burn_duration = rocket_burn_duration;
@@ -221,7 +221,7 @@ pub(crate) fn step_sky_climb(
                     let comp = (phase * PI).sin();
                     *trampoline_flex = comp * catch.depth;
                     orb.trampoline_contact = *trampoline_flex;
-                    orb.squash_x = 1.0 + 0.36 * comp;
+                    orb.squash_x = 1.0 + 0.44 * comp;
                 }
                 continue;
             }
@@ -329,16 +329,18 @@ pub(crate) fn step_sky_climb(
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
                     let peak_equiv_speed = (2.0 * GRAVITY * peak).sqrt();
-                    let catapult_bonus = 1.0 + 0.12 * (*peak_meteor_intensity as f64);
-                    let pending_launch_speed = params
-                        .trampoline_base_launch_speed
-                        .max(peak_equiv_speed * params.trampoline_retention)
-                        * catapult_bonus;
+                    let catapult_bonus = 1.0 + 0.20 * (*peak_meteor_intensity as f64);
+                    let effective_retention = (params.trampoline_retention
+                        * (1.0 + 0.08 * (*peak_meteor_intensity as f64)))
+                        .min(0.96);
+                    let pending_launch_speed = (params.trampoline_base_launch_speed
+                        * catapult_bonus)
+                        .max(peak_equiv_speed * effective_retention);
 
                     catch.active = true;
                     catch.duration = CATCH_DURATION_SECS;
                     catch.timer = (sub_dt as f32 * 0.5).min(CATCH_DURATION_SECS * 0.1);
-                    catch.depth = (0.58 + 0.50 * *peak_meteor_intensity).clamp(0.58, 1.15);
+                    catch.depth = (0.88 + 0.55 * *peak_meteor_intensity).clamp(0.88, 1.45);
                     catch.pending_launch_speed = pending_launch_speed;
 
                     let phase = (catch.timer / catch.duration).clamp(0.0, 1.0);
@@ -346,7 +348,7 @@ pub(crate) fn step_sky_climb(
                     *trampoline_flex = comp * catch.depth;
                     *trampoline_flex_vel = 0.0;
                     orb.trampoline_contact = *trampoline_flex;
-                    orb.squash_x = 1.0 + 0.36 * comp;
+                    orb.squash_x = 1.0 + 0.44 * comp;
                     orb.velocity_y = 0.0;
                 } else {
                     orb.velocity_y = 0.0;

@@ -11,6 +11,7 @@ const MAX_LANDING_RIPPLES := 16
 const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
+const TRAMPOLINE_SAG_PX := 68.0
 const INITIAL_VIEW_SPAN_M := 16.0
 
 # Camera & sky state
@@ -155,9 +156,9 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_empty_charge_flash = maxf(0.0, _empty_charge_flash - dt * 2.0)
 		_charge_refill_flash = maxf(0.0, _charge_refill_flash - dt * 1.8)
 
-		var sx := clampf(_squash_x, 0.72, 1.42)
+		var sx := clampf(_squash_x, 0.66, 1.48)
 		var sy := 1.0 / sx
-		var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.25) * 48.0
+		var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
 		_trail_alts.append({
 			"alt": _altitude,
 			"sag_px": contact_sag_px,
@@ -307,7 +308,7 @@ func _spawn_popup(
 
 
 func _ground_anchor_y(rect: Rect2) -> float:
-	return rect.position.y + rect.size.y * 0.79
+	return rect.position.y + rect.size.y * 0.77
 
 
 func _px_per_meter(rect: Rect2) -> float:
@@ -385,8 +386,8 @@ func _draw() -> void:
 	_draw_orb_trail(rect, cx, orb_r)
 
 	# 7. Hero Vaporwave Orb with elastic trampoline contact, squash-and-stretch, thrusters, & meteor slipstream
-	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.25) * 48.0
-	var sx := clampf(_squash_x, 0.72, 1.42)
+	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var sx := clampf(_squash_x, 0.66, 1.48)
 	var sy := 1.0 / sx
 	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
 
@@ -515,14 +516,14 @@ func _draw_floor_bar(rect: Rect2, ground_y: float) -> void:
 func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
 	var left_x := rect.position.x + rect.size.x * 0.14
 	var right_x := rect.position.x + rect.size.x * 0.86
-	var post_h := maxf(64.0, rect.size.y * 0.052)
+	var post_h := maxf(108.0, rect.size.y * 0.074)
 	var left_top := Vector2(left_x, ground_y)
 	var right_top := Vector2(right_x, ground_y)
 	var left_base := Vector2(left_x, ground_y + post_h)
 	var right_base := Vector2(right_x, ground_y + post_h)
 	var impact := _floor_impact_glow
 
-	var sag_px := clampf(_trampoline_flex, -0.35, 1.25) * 48.0
+	var sag_px := clampf(_trampoline_flex, -0.55, 1.50) * TRAMPOLINE_SAG_PX
 	var ctrl := Vector2((left_x + right_x) * 0.5, ground_y + sag_px * 2.0)
 
 	var curve_pts := PackedVector2Array()

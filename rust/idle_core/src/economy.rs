@@ -295,14 +295,14 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
-        20.0 * 1.24_f64.powi(exp) * warp_mult
+        30.0 * 1.28_f64.powi(exp) * warp_mult
     }
 
     pub fn trampoline_retention(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
-        (0.72 + 0.03 * (self.trampoline - 1) as f64).min(0.94)
+        (0.86 + 0.025 * (self.trampoline - 1) as f64).min(0.97)
     }
 
     pub fn trampoline_multiplier(self) -> f64 {

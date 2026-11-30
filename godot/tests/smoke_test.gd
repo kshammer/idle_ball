@@ -136,8 +136,8 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	# Step ~0.12s (8 frames at 1/60s = 0.133s > catch duration 0.105s) -> assert catapult launch
-	for _i in range(8):
+	# Step ~0.17s (10 frames at 1/60s = 0.167s > catch duration 0.135s) -> assert catapult launch
+	for _i in range(10):
 		sim.step_sim(1.0 / 60.0)
 	var launch_hud: Dictionary = sim.get_hud_snapshot()
 	if not _assert_true(float(launch_hud.get("velocity_y", 0.0)) > 0.0, "Expected velocity_y > 0.0 after catapult launch"):

@@ -747,7 +747,7 @@ mod tests {
 
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert_eq!(sim.trampoline_level(), 1);
-        assert!((sim.orb().velocity_y - 20.0).abs() < 1e-9);
+        assert!((sim.orb().velocity_y - 30.0).abs() < 1e-9);
 
         let tramp_v1 = sim
             .upgrades()
@@ -755,7 +755,7 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(!tramp_v1.is_unlock);
-        assert_eq!(tramp_v1.effect_label, "Idle 7.1m • 72% keep");
+        assert_eq!(tramp_v1.effect_label, "Idle 16.1m • 86% keep");
 
         // Step until first landing to verify catch phase -> catapult transition.
         let mut landed = false;
@@ -787,8 +787,8 @@ mod tests {
         assert!(sim.orb().squash_x > 1.0);
         assert_eq!(sim.orb().altitude, 0.0);
 
-        // After ~0.11s total catch duration (4 more 60fps steps = 7 total), orb snaps skyward.
-        for _ in 0..4 {
+        // After ~0.15s total catch duration (6 more 60fps steps = 9 total > 0.135s), orb snaps skyward.
+        for _ in 0..6 {
             sim.step(1.0 / 60.0);
         }
         assert!(
@@ -825,27 +825,29 @@ mod tests {
         assert!(saw_negative_flex);
         assert!(sim.energy_per_sec() > 0.0);
 
-        // Idle baseline height for Lv 1: 20^2 / (2 * 28) = 7.1428m.
-        let idle_h = (20.0_f64 * 20.0) / (2.0 * GRAVITY);
+        // Idle baseline height for Lv 1: 30^2 / (2 * 28) = 16.07m.
+        let idle_h = (30.0_f64 * 30.0) / (2.0 * GRAVITY);
 
         // Active 4-tap climb carries retained momentum into subsequent bounces.
         for _ in 0..4 {
             assert!(sim.tap().succeeded);
         }
         let mut post_climb_peaks = Vec::new();
-        for _ in 0..1200 {
+        for _ in 0..3600 {
             let out = sim.step(1.0 / 60.0);
             for l in out.landings {
                 post_climb_peaks.push(l.peak_altitude);
             }
         }
-        assert!(post_climb_peaks.len() >= 4);
-        assert!(post_climb_peaks[0] > 30.0);
-        assert!(post_climb_peaks[1] > idle_h + 4.0);
+        assert!(post_climb_peaks.len() >= 6);
+        assert!(post_climb_peaks[0] > 40.0);
+        assert!(post_climb_peaks[1] > idle_h + 6.0);
         let last_peak = *post_climb_peaks.last().unwrap();
         assert!(
-            (last_peak - idle_h).abs() < 0.35,
-            "expected settle near idle baseline {idle_h}, got {last_peak}"
+            last_peak < post_climb_peaks[0]
+                && last_peak >= idle_h - 0.5
+                && last_peak <= idle_h + 6.0,
+            "expected smooth settle near idle baseline {idle_h} (with meteor boost), got {last_peak}"
         );
     }
 
@@ -1119,7 +1121,7 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(
-            tramp.effect_label.contains("km • 94% keep"),
+            tramp.effect_label.contains("km • 97% keep"),
             "expected km formatting at high level, got {}",
             tramp.effect_label
         );
