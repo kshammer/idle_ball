@@ -30,8 +30,6 @@ var _reset_overlay: Control
 var _autosave_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
-var _smooth_backdrop_alt: float = 0.0
-var _smooth_backdrop_scroll: float = 0.0
 
 
 func _ready() -> void:
@@ -518,7 +516,7 @@ func _process(delta: float) -> void:
 
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt)
-	_sync_backdrop_uniforms(dt)
+	_sync_backdrop_uniforms()
 	_refresh_ui(hud)
 
 	_autosave_timer += dt
@@ -527,20 +525,16 @@ func _process(delta: float) -> void:
 		_save_game()
 
 
-func _sync_backdrop_uniforms(dt: float = 0.0) -> void:
+func _sync_backdrop_uniforms() -> void:
 	if _backdrop_mat == null or _arena == null:
 		return
 	var cam_alt := _arena.get_camera_altitude()
-	var target_alt := clampf(log(1.0 + cam_alt / 25.0) / 5.0, 0.0, 1.0)
-	var target_scroll := fmod(cam_alt * 0.25, 10000.0)
-	if dt <= 0.0:
-		_smooth_backdrop_alt = target_alt
-		_smooth_backdrop_scroll = target_scroll
-	else:
-		_smooth_backdrop_alt = lerpf(_smooth_backdrop_alt, target_alt, clampf(dt * 1.4, 0.0, 1.0))
-		_smooth_backdrop_scroll = lerpf(_smooth_backdrop_scroll, target_scroll, clampf(dt * 2.2, 0.0, 1.0))
-	_backdrop_mat.set_shader_parameter("altitude_norm", _smooth_backdrop_alt)
-	_backdrop_mat.set_shader_parameter("camera_scroll", _smooth_backdrop_scroll)
+	var cam_screens := _arena.get_camera_screen_offset()
+	var parallax := _arena.get_parallax_scroll()
+	var alt_norm := clampf(log(1.0 + cam_alt / 25.0) / 5.5, 0.0, 1.0)
+	_backdrop_mat.set_shader_parameter("altitude_norm", alt_norm)
+	_backdrop_mat.set_shader_parameter("ground_screens", cam_screens)
+	_backdrop_mat.set_shader_parameter("parallax_scroll", parallax)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -620,8 +614,6 @@ func _on_prestige_requested() -> void:
 	if earned > 0:
 		_audio.play_upgrade()
 		_arena.clear_effects()
-		_smooth_backdrop_alt = 0.0
-		_smooth_backdrop_scroll = 0.0
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0)
 		_sync_backdrop_uniforms()

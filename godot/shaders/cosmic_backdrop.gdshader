@@ -2,7 +2,8 @@ shader_type canvas_item;
 
 uniform float time_scale : hint_range(0.1, 2.0) = 1.0;
 uniform float altitude_norm : hint_range(0.0, 1.0) = 0.0;
-uniform float camera_scroll : hint_range(0.0, 10000.0) = 0.0;
+uniform float ground_screens : hint_range(0.0, 20.0) = 0.0;
+uniform float parallax_scroll = 0.0;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -19,7 +20,7 @@ float star_layer(vec2 uv, float scale, float density, float t) {
 	}
 	vec2 offset = vec2(hash21(id + 13.7), hash21(id + 29.3)) - 0.5;
 	float d = length(gv - offset * 0.65);
-	float twinkle = 0.84 + 0.16 * sin(t * (0.45 + n * 0.85) + n * 6.28318);
+	float twinkle = 0.86 + 0.14 * sin(t * (0.45 + n * 0.75) + n * 6.28318);
 	float core = 1.0 - smoothstep(0.0, 0.08, d);
 	return core * twinkle * smoothstep(density, 1.0, n);
 }
@@ -28,45 +29,47 @@ void fragment() {
 	vec2 uv = UV;
 	float t = TIME * time_scale;
 	float alt = clamp(altitude_norm, 0.0, 1.0);
+	float g_scr = max(ground_screens, 0.0);
 
-	// Calm, anchored horizon with gentle drift at high altitude (zero rapid bobbing)
-	float horizon_y = 0.64 + alt * 0.16;
+	// Ground-locked horizon: rests at 0.66 on the floor, drops smoothly off-screen in exact sync
+	// with the camera rising away from the trampoline (zero phase lag, zero floating fake floor).
+	float horizon_y = 0.66 + clamp(g_scr * 0.62, 0.0, 0.60);
 
 	// 1. Lo-Fi Pastel Vaporwave Sky (velvety plum -> twilight lavender -> dusty rose -> sunset peach)
-	float sky_t = clamp(uv.y / horizon_y, 0.0, 1.0);
-	vec3 sky_top = mix(vec3(0.055, 0.036, 0.115), vec3(0.028, 0.018, 0.075), alt);
-	vec3 sky_purple = mix(vec3(0.140, 0.075, 0.240), vec3(0.082, 0.045, 0.175), alt);
-	vec3 sky_rose = mix(vec3(0.320, 0.135, 0.310), vec3(0.185, 0.080, 0.245), alt);
-	vec3 sky_horizon = mix(vec3(0.680, 0.300, 0.480), vec3(0.380, 0.170, 0.350), alt * 0.65);
+	float sky_t = clamp(uv.y / max(horizon_y, 0.01), 0.0, 1.0);
+	vec3 sky_top = mix(vec3(0.055, 0.036, 0.115), vec3(0.024, 0.016, 0.068), alt);
+	vec3 sky_purple = mix(vec3(0.140, 0.075, 0.240), vec3(0.074, 0.040, 0.165), alt);
+	vec3 sky_rose = mix(vec3(0.320, 0.135, 0.310), vec3(0.170, 0.072, 0.235), alt);
+	vec3 sky_horizon = mix(vec3(0.680, 0.300, 0.480), vec3(0.360, 0.160, 0.340), alt * 0.65);
 
 	vec3 sky = mix(sky_top, sky_purple, smoothstep(0.0, 0.42, sky_t));
 	sky = mix(sky, sky_rose, smoothstep(0.38, 0.78, sky_t));
 	sky = mix(sky, sky_horizon, smoothstep(0.72, 1.0, sky_t) * 0.48);
 
-	// Subtle pastel nebula wash at higher altitude
-	float nebula_strength = smoothstep(0.25, 0.90, alt);
+	// Subtle pastel nebula wash at higher altitude (0.04x screen-relative parallax)
+	float nebula_strength = smoothstep(0.22, 0.88, alt);
 	if (nebula_strength > 0.001) {
-		float neb_y = uv.y - camera_scroll * 0.01;
-		float wave_a = sin(uv.x * 3.4 + neb_y * 2.6 + t * 0.08) * cos(uv.x * 2.0 - neb_y * 2.2);
-		float wave_b = sin(uv.x * 2.6 - neb_y * 3.5 - t * 0.06) * cos(uv.x * 4.0 + neb_y * 1.6);
+		float neb_y = uv.y - parallax_scroll * 0.04;
+		float wave_a = sin(uv.x * 3.4 + neb_y * 2.6 + t * 0.06) * cos(uv.x * 2.0 - neb_y * 2.2);
+		float wave_b = sin(uv.x * 2.6 - neb_y * 3.5 - t * 0.05) * cos(uv.x * 4.0 + neb_y * 1.6);
 		float neb_aqua = smoothstep(-0.15, 0.85, wave_a) * 0.45 + 0.08;
 		float neb_rose = smoothstep(-0.10, 0.90, wave_b) * 0.45 + 0.08;
 		vec3 neb_col = vec3(0.24, 0.54, 0.68) * neb_aqua * 0.14 + vec3(0.62, 0.28, 0.54) * neb_rose * 0.15;
 		sky += neb_col * nebula_strength;
 	}
 
-	// 2. Calm Twinkling Sky Stars (gentle slow parallax, zero strobing)
+	// 2. Screen-Normalized Parallax Sky Stars (0.08x far, 0.20x near — exact speed ratio at ALL altitudes!)
 	float star_mask = 1.0 - smoothstep(horizon_y - 0.20, horizon_y - 0.05, uv.y);
 	float star_boost = 1.0 + alt * 0.55;
-	vec2 far_uv = uv + vec2(t * 0.0008, -t * 0.0005 - camera_scroll * 0.015);
-	vec2 near_uv = uv + vec2(-t * 0.0011, t * 0.0007 - camera_scroll * 0.030);
-	float stars_far = star_layer(far_uv, 24.0, 0.92 - alt * 0.02, t);
-	float stars_near = star_layer(near_uv, 14.0, 0.945 - alt * 0.02, t * 1.1);
+	vec2 far_uv = vec2(uv.x, uv.y - parallax_scroll * 0.08);
+	vec2 near_uv = vec2(uv.x, uv.y - parallax_scroll * 0.20);
+	float stars_far = star_layer(far_uv, 22.0, 0.92 - alt * 0.02, t);
+	float stars_near = star_layer(near_uv, 13.0, 0.945 - alt * 0.02, t * 1.05);
 	sky += vec3(0.64, 0.86, 0.94) * stars_far * 0.26 * star_boost * star_mask;
 	sky += vec3(0.94, 0.78, 0.92) * stars_near * 0.30 * star_boost * star_mask;
 
-	// 3. Soft Pastel Striped Retro Sun
-	vec2 sun_center = vec2(0.5, 0.44 + alt * 0.14);
+	// 3. Soft Pastel Striped Retro Sun (0.16x distant cosmic parallax)
+	vec2 sun_center = vec2(0.5, 0.44 + clamp(g_scr * 0.16, 0.0, 0.34));
 	vec2 sun_delta = (uv - sun_center) * vec2(1.0, 1.65);
 	float sun_d = length(sun_delta);
 	float sun_r = 0.23;
@@ -97,7 +100,7 @@ void fragment() {
 	float sun_mask = disc_edge * stripe_mask * above_horizon;
 	sky = mix(sky, sun_col, sun_mask * 0.46);
 
-	// 4. Dreamy, Slow Lo-Fi Perspective Grid (low saturation & gentle drift — zero chromostereopsis)
+	// 4. Grounded, Stationary 3D Lo-Fi Perspective Grid (no conflicting treadmill Z-scroll!)
 	float ground_dy = max(uv.y - horizon_y, 0.004);
 	float ground_span = max(1.0 - horizon_y, 0.001);
 	float ground_t = clamp((uv.y - horizon_y) / ground_span, 0.0, 1.0);
@@ -107,7 +110,7 @@ void fragment() {
 
 	float z = 0.18 / ground_dy;
 	float gx = (uv.x - 0.5) * z * 2.4;
-	float gz = z - t * 0.12;
+	float gz = z;
 
 	float cell_x = abs(fract(gx - 0.5) - 0.5);
 	float cell_z = abs(fract(gz - 0.5) - 0.5);
@@ -131,11 +134,11 @@ void fragment() {
 	float is_ground = smoothstep(horizon_y - 0.005, horizon_y + 0.005, uv.y);
 	vec3 bg = mix(sky, ground, is_ground);
 
-	// 5. Gentle Pastel Horizon Glow (no blinding laser bar, no moiré scanlines)
+	// 5. Gentle Pastel Horizon Glow
 	float h_dist = abs(uv.y - horizon_y);
 	float h_core = exp(-h_dist * 340.0);
 	float h_glow = exp(-h_dist * 45.0);
-	vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.15 * sin(uv.x * 3.14159 + t * 0.12));
+	vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.15 * sin(uv.x * 3.14159 + t * 0.10));
 	bg += h_col * h_glow * 0.18;
 	bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.40) * h_core * 0.34;
 

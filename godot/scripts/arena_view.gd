@@ -12,11 +12,12 @@ const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 68.0
-const INITIAL_VIEW_SPAN_M := 16.0
+const INITIAL_VIEW_SPAN_M := 18.0
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
 var _view_span_m: float = INITIAL_VIEW_SPAN_M
+var _parallax_scroll: float = 0.0
 var _elapsed: float = 0.0
 
 # Cached simulation state from HUD snapshot
@@ -89,6 +90,14 @@ func get_camera_altitude() -> float:
 	return _camera_alt_m
 
 
+func get_camera_screen_offset() -> float:
+	return _camera_alt_m / maxf(_view_span_m, 1.0)
+
+
+func get_parallax_scroll() -> float:
+	return _parallax_scroll
+
+
 func _gui_input(event: InputEvent) -> void:
 	# Skip synthetic mouse<->touch emulation events (device == -1) to prevent double triggers.
 	if event.device == -1:
@@ -142,12 +151,23 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		# Keep zoom steady during bounces using current run's peak (resets cleanly on Prestige!)
-		var tier_span := maxf(16.0, 14.0 + _run_best_altitude * 0.45)
-		var target_span := maxf(tier_span, _altitude * 0.72)
-		_view_span_m = lerpf(_view_span_m, target_span, clampf(dt * 1.2, 0.0, 1.0))
-		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.58)
-		_camera_alt_m = lerpf(_camera_alt_m, target_cam, clampf(dt * 3.6, 0.0, 1.0))
+		var prev_cam := _camera_alt_m
+
+		# Steady frame-rate-independent zoom anchored to current run's peak (zero velocity breathing!)
+		var tier_span := maxf(INITIAL_VIEW_SPAN_M, 14.0 + _run_best_altitude * 0.42)
+		var target_span := maxf(tier_span, _altitude * 0.68)
+		_view_span_m = lerpf(_view_span_m, target_span, 1.0 - exp(-2.0 * dt))
+
+		# Smooth exponential camera chase with safe screen-band clamp so orb never leaves viewport
+		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.50)
+		_camera_alt_m = lerpf(_camera_alt_m, target_cam, 1.0 - exp(-12.0 * dt))
+		var min_cam := maxf(0.0, _altitude - _view_span_m * 0.78)
+		var max_cam := maxf(0.0, _altitude - _view_span_m * 0.14)
+		_camera_alt_m = clampf(_camera_alt_m, min_cam, max_cam)
+
+		# Screen-normalized parallax delta: always proportional to foreground screen speed at ANY altitude
+		var d_screen := (_camera_alt_m - prev_cam) / maxf(_view_span_m, 1.0)
+		_parallax_scroll += d_screen
 
 		if _has_tapped and _hint_alpha > 0.0:
 			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.0)
@@ -265,6 +285,7 @@ func clear_effects() -> void:
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
+	_parallax_scroll = 0.0
 	_has_tapped = false
 	_hint_alpha = 0.80
 	_floor_impact_glow = 0.0
