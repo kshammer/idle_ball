@@ -67,7 +67,7 @@ func _process(delta: float) -> void:
 
 	# Always feed silent frames when idle and ambient pad is fully ramped down to prevent underrun clicks
 	var ambient_target := 1.0 if (_ambient_enabled and not _muted) else 0.0
-	if (_muted or (_voices.is_empty() and not _ambient_enabled)) and _ambient_gain <= 0.0005 and ambient_target <= 0.0:
+	if _voices.is_empty() and _ambient_gain <= 0.0005 and ambient_target <= 0.0:
 		_ambient_gain = 0.0
 		for _i in range(frames_available):
 			playback.push_frame(Vector2.ZERO)

@@ -4,6 +4,7 @@ extends Control
 signal playfield_tapped()
 signal comet_tapped()
 
+const UIStyle := preload("res://scripts/ui_style.gd")
 const PLAYFIELD_PAD_X := 16.0
 const PLAYFIELD_PAD_Y := 10.0
 const MAX_TRAIL_POINTS := 24
@@ -14,11 +15,6 @@ const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 64.0
 const INITIAL_VIEW_SPAN_M := 20.0
-const CAM_SCALE_REF_M := 28.0
-const CAM_SCALE_EXP := 0.78
-const CAM_TARGET_FRAC := 0.54
-const CAM_TOP_MARGIN_FRAC := 0.84
-const CAM_BOT_MARGIN_FRAC := 0.18
 const ZONE_GATE_THRESHOLDS := [
 	{"alt": 50.0, "label": "▲ SUNSET CLOUDLINE • 50m", "color": Color(0.96, 0.72, 0.78, 1.0)},
 	{"alt": 250.0, "label": "▲ VIOLET STRATOSPHERE • 250m", "color": Color(0.78, 0.64, 0.98, 1.0)},
@@ -38,11 +34,16 @@ const AURORA_UPDRAFT_BANDS := [
 	[450000.0, 620000.0],
 ]
 
-# Camera & sky state
+# Camera & sky state (ground-anchored steady-window adaptive envelope — zero bounce pumping!)
 var _camera_alt_m: float = 0.0
 var _view_span_m: float = INITIAL_VIEW_SPAN_M
+var _envelope_alt_m: float = INITIAL_VIEW_SPAN_M
+var _low_arc_hold_secs: float = 0.0
+var _current_arc_peak_m: float = 0.0
+var _recent_peak_m: float = 0.0
 var _parallax_scroll: float = 0.0
 var _elapsed: float = 0.0
+var _reduced_motion: bool = false
 
 # Cached simulation state from HUD snapshot
 var _altitude: float = 0.0
@@ -75,6 +76,7 @@ var _comet_y_frac: float = 0.30
 var _comet_left_to_right: bool = true
 var _comet_reward_key: String = ""
 var _comet_screen_pos: Vector2 = Vector2(-999.0, -999.0)
+var _active_challenge_key: String = ""
 var _active_challenge_name: String = ""
 var _active_challenge_target_text: String = ""
 var _active_orb_skin_key: String = "vapor_pulse"
@@ -150,6 +152,15 @@ func get_view_span() -> float:
 	return _view_span_m
 
 
+func set_reduced_motion(enabled: bool) -> void:
+	_reduced_motion = enabled
+	queue_redraw()
+
+
+func is_reduced_motion() -> bool:
+	return _reduced_motion
+
+
 func get_orb_screen_y() -> float:
 	var rect := get_playfield_rect()
 	var min_dim := minf(rect.size.x, rect.size.y)
@@ -188,7 +199,7 @@ func _gui_input(event: InputEvent) -> void:
 
 	if _comet_active:
 		_comet_screen_pos = _compute_comet_pos(rect, _comet_progress)
-		if tap_pos.distance_to(_comet_screen_pos) <= 56.0:
+		if tap_pos.distance_to(_comet_screen_pos) <= 80.0:
 			comet_tapped.emit()
 			accept_event()
 			return
@@ -233,6 +244,7 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_comet_y_frac = clampf(float(hud.get("comet_y_frac", 0.30)), 0.12, 0.56)
 		_comet_left_to_right = bool(hud.get("comet_left_to_right", true))
 		_comet_reward_key = String(hud.get("comet_reward_key", ""))
+		_active_challenge_key = String(hud.get("active_challenge_key", ""))
 		_active_challenge_name = String(hud.get("active_challenge_name", ""))
 		_active_challenge_target_text = String(hud.get("active_challenge_target_formatted", ""))
 		_active_orb_skin_key = String(hud.get("active_orb_skin_key", "vapor_pulse"))
@@ -243,16 +255,29 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
 	if dt > 0.0:
-		# Single-state smooth tracking camera: _view_span_m is locked deterministically to
-		# _camera_alt_m (zero secondary scale lag, zero lingering creep after landing or peak!).
-		var target_cam_alt := _solve_cam_alt_for_frac(_altitude, CAM_TARGET_FRAC)
-		var cam_blend := 1.0 - exp(-12.0 * dt)
-		_camera_alt_m = lerpf(_camera_alt_m, target_cam_alt, cam_blend)
+		# Steady-Window Ground-Anchored Adaptive Camera (anti-nausea: zero bounce zoom pumping!)
+		# Ground is permanently anchored at the bottom (_camera_alt_m == 0.0).
+		_current_arc_peak_m = maxf(_current_arc_peak_m, _altitude)
+		if _altitude <= 0.05 and _current_arc_peak_m > 0.5:
+			_recent_peak_m = _current_arc_peak_m
+			_current_arc_peak_m = 0.0
 
-		var min_cam_for_top := _solve_cam_alt_for_frac(_altitude, CAM_TOP_MARGIN_FRAC)
-		var max_cam_for_bot := _solve_cam_alt_for_frac(_altitude, CAM_BOT_MARGIN_FRAC)
-		_camera_alt_m = clampf(_camera_alt_m, min_cam_for_top, max_cam_for_bot)
-		_view_span_m = _view_span_for_cam(_camera_alt_m)
+		var needed_span := maxf(INITIAL_VIEW_SPAN_M, _altitude * 1.22)
+		if needed_span > _envelope_alt_m:
+			_envelope_alt_m = lerpf(_envelope_alt_m, needed_span, 1.0 - exp(-7.5 * dt))
+			_envelope_alt_m = maxf(_envelope_alt_m, _altitude * 1.14)
+			_low_arc_hold_secs = 0.0
+		elif _altitude < _envelope_alt_m * 0.42 and _recent_peak_m > 0.0 and _recent_peak_m * 1.35 < _envelope_alt_m:
+			_low_arc_hold_secs += dt
+			if _low_arc_hold_secs >= 6.0:
+				var relax_target := maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m * 1.25)
+				_envelope_alt_m = lerpf(_envelope_alt_m, relax_target, 1.0 - exp(-0.35 * dt))
+		else:
+			_low_arc_hold_secs = 0.0
+
+		_envelope_alt_m = maxf(_envelope_alt_m, maxf(INITIAL_VIEW_SPAN_M, _altitude * 1.14))
+		_camera_alt_m = 0.0
+		_view_span_m = _envelope_alt_m
 
 		# Keep background stars stationary so foreground motion never conflicts with the static sun/horizon
 		_parallax_scroll = 0.0
@@ -508,6 +533,10 @@ func clear_effects() -> void:
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
+	_envelope_alt_m = INITIAL_VIEW_SPAN_M
+	_low_arc_hold_secs = 0.0
+	_current_arc_peak_m = 0.0
+	_recent_peak_m = 0.0
 	_parallax_scroll = 0.0
 	_has_tapped = false
 	_hint_alpha = 0.80
@@ -575,26 +604,6 @@ func _spawn_screen_popup(
 	})
 
 
-func _view_span_for_cam(cam_alt_m: float) -> float:
-	if cam_alt_m <= 0.0:
-		return INITIAL_VIEW_SPAN_M
-	return INITIAL_VIEW_SPAN_M * (1.0 + pow(cam_alt_m / CAM_SCALE_REF_M, CAM_SCALE_EXP))
-
-
-func _solve_cam_alt_for_frac(alt_m: float, frac: float) -> float:
-	if alt_m <= frac * INITIAL_VIEW_SPAN_M:
-		return 0.0
-	var c := maxf(0.0, alt_m - frac * INITIAL_VIEW_SPAN_M) * 0.75
-	for _i in range(5):
-		var r := maxf(c / CAM_SCALE_REF_M, 1.0e-6)
-		var s := INITIAL_VIEW_SPAN_M * (1.0 + pow(r, CAM_SCALE_EXP))
-		var ds := (INITIAL_VIEW_SPAN_M * CAM_SCALE_EXP / CAM_SCALE_REF_M) * pow(r, CAM_SCALE_EXP - 1.0)
-		var f := c + frac * s - alt_m
-		var df := 1.0 + frac * ds
-		c = maxf(0.0, c - f / df)
-	return c
-
-
 func _ground_anchor_y(rect: Rect2) -> float:
 	return rect.position.y + rect.size.y * 0.78
 
@@ -659,7 +668,12 @@ func _draw() -> void:
 	var min_dim := minf(rect.size.x, rect.size.y)
 	var cx := rect.position.x + rect.size.x * 0.5
 	var orb_r := clampf(min_dim * 0.040, 16.0, 34.0)
-	var font := get_theme_default_font()
+	var font := UIStyle.get_font_semibold()
+	if font == null:
+		font = get_theme_default_font()
+	var font_bold := UIStyle.get_font_bold()
+	if font_bold == null:
+		font_bold = font
 
 	# 1. Streaming Altitude Ruler on right edge + subtle vertical flight rail
 	_draw_altitude_ruler(rect, cx, font, min_dim)
@@ -717,9 +731,9 @@ func _draw() -> void:
 
 	# 8. Peak Apex Banners, Floating +Energy Popups, Active Challenge Pill, & Sky Zone Milestone Toast
 	if font != null:
-		_draw_peak_banners(rect, cx, orb_r, font, min_dim)
-		_draw_popups(rect, cx, orb_r, font, min_dim)
-		_draw_tap_prompt(orb_center, orb_r * sy, font, min_dim)
+		_draw_peak_banners(rect, cx, orb_r, font_bold, min_dim)
+		_draw_popups(rect, cx, orb_r, font_bold, min_dim)
+		_draw_tap_prompt(orb_center, orb_r * sy, UIStyle.get_font_bold_tracked(), min_dim)
 		_draw_zone_toast(rect, font, min_dim)
 		_draw_active_challenge_pill(rect, font, min_dim)
 
@@ -750,7 +764,7 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 		return
 
 	var right_x := rect.end.x - 4.0
-	var label_size := clampi(int(round(min_dim * 0.022)), 13, 18)
+	var label_size := clampi(int(round(min_dim * 0.026)), 18, 28)
 	var alt := alt_min
 	var guard := 0
 	while alt <= alt_max + draw_step * 0.01 and guard < 40:
@@ -764,12 +778,12 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 			var bot_fade := 1.0 if alt <= 0.01 else clampf((bot_y - y) / 28.0, 0.0, 1.0)
 			var alpha := tier_alpha * top_fade * bot_fade
 			if alpha > 0.02:
-				var tick_len := 14.0 if is_major else 9.0
+				var tick_len := 16.0 if is_major else 10.0
 				draw_line(
 					Vector2(right_x - tick_len, y),
 					Vector2(right_x, y),
-					Color(0.56, 0.80, 0.88, 0.30 * alpha),
-					1.6 if is_major else 1.2,
+					Color(0.56, 0.80, 0.88, 0.36 * alpha),
+					1.8 if is_major else 1.2,
 					true
 				)
 				if font != null:
@@ -777,12 +791,12 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 					var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, label_size).x
 					draw_string(
 						font,
-						Vector2(right_x - 22.0 - tw, y + label_size * 0.34),
+						Vector2(right_x - 24.0 - tw, y + label_size * 0.34),
 						txt,
 						HORIZONTAL_ALIGNMENT_LEFT,
 						-1,
 						label_size,
-						Color(0.76, 0.84, 0.92, 0.50 * alpha)
+						Color(0.80, 0.88, 0.96, 0.68 * alpha)
 					)
 		alt += draw_step
 
@@ -801,8 +815,8 @@ func _draw_aurora_updrafts(rect: Rect2, cx: float, orb_r: float) -> void:
 		var vis_h := vis_bot - vis_top
 		if vis_h < 6.0:
 			continue
-		var phase_base := _elapsed * 0.45 + float(band_idx) * 1.1
-		var boost_a := 1.25 if _in_updraft else 1.0
+		var phase_base := _elapsed * 0.22 + float(band_idx) * 1.1
+		var boost_a := 1.20 if _in_updraft else 1.0
 		var segs := 8
 		for side_val in [-1.0, 1.0]:
 			var side: float = float(side_val)
@@ -812,12 +826,12 @@ func _draw_aurora_updrafts(rect: Rect2, cx: float, orb_r: float) -> void:
 				for s in range(segs + 1):
 					var f := float(s) / float(segs)
 					var py := lerpf(vis_top, vis_bot, f)
-					var sway := sin(phase_base + f * 3.1 + float(strand) * 1.3) * (orb_r * 0.22)
+					var sway := 0.0 if _reduced_motion else sin(phase_base + f * 3.1 + float(strand) * 1.3) * (orb_r * 0.20)
 					pts.append(Vector2(cx + base_offset + sway, py))
 				var col := (
-					Color(0.52, 0.94, 0.84, minf(0.16, 0.13 * boost_a))
+					Color(0.52, 0.94, 0.84, minf(0.11, 0.09 * boost_a))
 					if strand == 0
-					else Color(0.76, 0.64, 0.98, minf(0.15, 0.10 * boost_a))
+					else Color(0.76, 0.64, 0.98, minf(0.11, 0.075 * boost_a))
 				)
 				draw_polyline(pts, col, 6.0 if strand == 0 else 4.0, true)
 
@@ -829,7 +843,7 @@ func _draw_zone_threshold_gates(rect: Rect2, font: Font, min_dim: float) -> void
 	var left_b := rect.position.x + rect.size.x * 0.22
 	var right_a := rect.position.x + rect.size.x * 0.78
 	var right_b := rect.position.x + rect.size.x * 0.94
-	var label_sz := clampi(int(round(min_dim * 0.020)), 12, 16)
+	var label_sz := clampi(int(round(min_dim * 0.025)), 18, 26)
 
 	for gate in ZONE_GATE_THRESHOLDS:
 		var alt := float(gate["alt"])
@@ -837,25 +851,25 @@ func _draw_zone_threshold_gates(rect: Rect2, font: Font, min_dim: float) -> void
 		if y < top_y or y > bot_y:
 			continue
 		var edge_fade := clampf((y - top_y) / 36.0, 0.0, 1.0) * clampf((bot_y - y) / 36.0, 0.0, 1.0)
-		var base_a := 0.24 * edge_fade
+		var base_a := 0.28 * edge_fade
 		if base_a <= 0.01:
 			continue
 		var tint: Color = gate["color"]
 		var bracket_col := Color(tint.r, tint.g, tint.b, base_a)
 		# Delicate side brackets only (never a full-width horizontal stripe)
-		draw_line(Vector2(left_a, y), Vector2(left_b, y), bracket_col, 1.8, true)
-		draw_line(Vector2(left_a, y), Vector2(left_a, y + 6.0), bracket_col, 1.6, true)
-		draw_line(Vector2(right_a, y), Vector2(right_b, y), bracket_col, 1.8, true)
-		draw_line(Vector2(right_b, y), Vector2(right_b, y + 6.0), bracket_col, 1.6, true)
+		draw_line(Vector2(left_a, y), Vector2(left_b, y), bracket_col, 2.0, true)
+		draw_line(Vector2(left_a, y), Vector2(left_a, y + 7.0), bracket_col, 1.8, true)
+		draw_line(Vector2(right_a, y), Vector2(right_b, y), bracket_col, 2.0, true)
+		draw_line(Vector2(right_b, y), Vector2(right_b, y + 7.0), bracket_col, 1.8, true)
 		if font != null:
 			draw_string(
 				font,
-				Vector2(left_a + 4.0, y - 6.0),
+				Vector2(left_a + 4.0, y - 8.0),
 				String(gate["label"]),
 				HORIZONTAL_ALIGNMENT_LEFT,
 				-1,
 				label_sz,
-				Color(tint.r, tint.g, tint.b, 0.52 * edge_fade)
+				Color(tint.r, tint.g, tint.b, 0.68 * edge_fade)
 			)
 
 
@@ -906,24 +920,42 @@ func _draw_altitude_marker_line(
 	if marker_y < rect.position.y + 12.0 or marker_y > rect.position.y + rect.size.y * 0.84:
 		return
 
-	var lx := rect.position.x + rect.size.x * 0.06
-	var rx := rect.position.x + rect.size.x * 0.90
-	var glow_col := Color(tint.r, tint.g, tint.b, 0.14)
-	var line_col := Color(tint.r, tint.g, tint.b, 0.62)
+	var lx0 := rect.position.x + rect.size.x * 0.06
+	var lx1 := rect.position.x + rect.size.x * 0.24
+	var rx0 := rect.position.x + rect.size.x * 0.76
+	var rx1 := rect.position.x + rect.size.x * 0.94
+	var glow_col := Color(tint.r, tint.g, tint.b, 0.12)
+	var line_col := Color(tint.r, tint.g, tint.b, 0.48)
 
-	draw_line(Vector2(lx, marker_y), Vector2(rx, marker_y), glow_col, 5.0, true)
-	draw_line(Vector2(lx, marker_y), Vector2(rx, marker_y), line_col, 1.8, true)
+	# Calm side brackets only (never a full-width horizontal stripe across the flight path)
+	draw_line(Vector2(lx0, marker_y), Vector2(lx1, marker_y), glow_col, 4.5, true)
+	draw_line(Vector2(lx0, marker_y), Vector2(lx1, marker_y), line_col, 1.8, true)
+	draw_line(Vector2(lx0, marker_y), Vector2(lx0, marker_y + 5.0), line_col, 1.6, true)
+
+	draw_line(Vector2(rx0, marker_y), Vector2(rx1, marker_y), glow_col, 4.5, true)
+	draw_line(Vector2(rx0, marker_y), Vector2(rx1, marker_y), line_col, 1.8, true)
+	draw_line(Vector2(rx1, marker_y), Vector2(rx1, marker_y + 5.0), line_col, 1.6, true)
 
 	if font != null:
-		var font_sz := clampi(int(round(min_dim * 0.023)), 14, 20)
+		var font_sz := clampi(int(round(min_dim * 0.027)), 20, 28)
+		var tag_pos := Vector2(lx0 + 4.0, marker_y - 9.0)
 		draw_string(
 			font,
-			Vector2(lx + 4.0, marker_y - 7.0),
+			tag_pos + Vector2(0.0, 2.0),
 			tag,
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			font_sz,
-			Color(tint.r, tint.g, tint.b, 0.86)
+			Color(0.04, 0.02, 0.12, 0.68)
+		)
+		draw_string(
+			font,
+			tag_pos,
+			tag,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			font_sz,
+			Color(tint.r, tint.g, tint.b, 0.88)
 		)
 
 
@@ -1058,8 +1090,9 @@ func _draw_orbital_drones(orb_center: Vector2, orb_r: float) -> void:
 	var count := clampi(_orbital_drones_level, 1, 6)
 	var orbit_rx := orb_r * 2.55
 	var orbit_ry := orb_r * 1.15
+	var base_phase := 0.0 if _reduced_motion else _elapsed * 0.65
 	for i in range(count):
-		var angle := _elapsed * 1.25 + (float(i) / float(count)) * TAU
+		var angle := base_phase + (float(i) / float(count)) * TAU
 		var pos := orb_center + Vector2(cos(angle) * orbit_rx, sin(angle) * orbit_ry)
 		var depth_scale := 0.82 + 0.18 * sin(angle)
 		var dr := maxf(4.2, orb_r * 0.21 * depth_scale)
@@ -1077,7 +1110,7 @@ func _draw_echo_orb(rect: Rect2, cx: float, orb_r: float) -> void:
 		echo_alt = float(sample.get("alt", _altitude))
 		echo_sag = float(sample.get("sag_px", 0.0))
 		echo_sy = float(sample.get("sy", 1.0))
-	var sway_x := sin(_elapsed * 0.85) * orb_r * 2.35
+	var sway_x := (orb_r * 1.55) if _reduced_motion else (sin(_elapsed * 0.42) * orb_r * 1.55)
 	var echo_r := orb_r * 0.72
 	var echo_center := Vector2(
 		cx + sway_x,
@@ -1162,11 +1195,16 @@ func _draw_active_challenge_pill(rect: Rect2, font: Font, min_dim: float) -> voi
 		_run_best_altitude_text,
 		_active_challenge_target_text,
 	]
-	var font_sz := clampi(int(round(min_dim * 0.021)), 13, 17)
+	var max_pill_w := maxf(80.0, rect.size.x - 28.0)
+	var max_text_w := maxf(40.0, max_pill_w - 32.0)
+	var font_sz := clampi(int(round(min_dim * 0.025)), 18, 26)
 	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
-	var pill_w := minf(rect.size.x - 28.0, tw + 36.0)
-	var pill_h := float(font_sz) + 18.0
-	var top_offset := 72.0 if not _zone_toast.is_empty() else 18.0
+	while tw > max_text_w and font_sz > 14:
+		font_sz -= 1
+		tw = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
+	var pill_w := minf(max_pill_w, tw + 44.0)
+	var pill_h := float(font_sz) + 26.0
+	var top_offset := 102.0 if not _zone_toast.is_empty() else 18.0
 	var pill_rect := Rect2(
 		rect.position.x + (rect.size.x - pill_w) * 0.5,
 		rect.position.y + top_offset,
@@ -1176,11 +1214,12 @@ func _draw_active_challenge_pill(rect: Rect2, font: Font, min_dim: float) -> voi
 	_toast_style.bg_color = Color(0.09, 0.14, 0.22, 0.82)
 	_toast_style.border_color = Color(0.54, 0.92, 0.80, 0.78)
 	draw_style_box(_toast_style, pill_rect)
+	var draw_w := maxf(24.0, pill_rect.size.x - 16.0)
 	var text_pos := Vector2(
-		pill_rect.position.x + (pill_rect.size.x - tw) * 0.5,
+		pill_rect.position.x + (pill_rect.size.x - minf(tw, draw_w)) * 0.5,
 		pill_rect.position.y + pill_rect.size.y * 0.5 + float(font_sz) * 0.35
 	)
-	draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0.86, 0.99, 0.94, 0.96))
+	draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, draw_w, font_sz, Color(0.86, 0.99, 0.94, 0.96))
 
 
 func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
@@ -1448,7 +1487,7 @@ func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
 	var burn_frac := 1.0
 	if _rocket_burn_duration > 0.0:
 		burn_frac = clampf(_rocket_burn_remaining / _rocket_burn_duration, 0.20, 1.0)
-	var flicker := 0.96 + 0.04 * sin(_elapsed * 4.0)
+	var flicker := 1.0 if _reduced_motion else (0.96 + 0.04 * sin(_elapsed * 4.0))
 	var plume_len := orb_r * (1.85 + 0.95 * burn_frac) * flicker
 
 	for side in [-1.0, 1.0]:
@@ -1496,10 +1535,15 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 	if text.is_empty():
 		return
 	var accent: Color = _zone_toast.get("accent", Color(0.96, 0.78, 0.50, 1.0))
-	var font_sz := clampi(int(round(min_dim * 0.022)), 13, 18)
+	var max_pill_w := maxf(80.0, rect.size.x - 24.0)
+	var max_text_w := maxf(40.0, max_pill_w - 32.0)
+	var font_sz := clampi(int(round(min_dim * 0.026)), 18, 27)
 	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
-	var pill_w := minf(rect.size.x - 24.0, tw + 44.0)
-	var pill_h := float(font_sz) + 22.0
+	while tw > max_text_w and font_sz > 14:
+		font_sz -= 1
+		tw = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
+	var pill_w := minf(max_pill_w, tw + 48.0)
+	var pill_h := float(font_sz) + 26.0
 	var pill_rect := Rect2(
 		rect.position.x + (rect.size.x - pill_w) * 0.5,
 		rect.position.y + 24.0,
@@ -1511,8 +1555,9 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 	_toast_style.border_color = Color(accent.r, accent.g, accent.b, 0.84 * alpha)
 	draw_style_box(_toast_style, pill_rect)
 
+	var draw_w := maxf(24.0, pill_rect.size.x - 16.0)
 	var text_pos := Vector2(
-		pill_rect.position.x + (pill_rect.size.x - tw) * 0.5,
+		pill_rect.position.x + (pill_rect.size.x - minf(tw, draw_w)) * 0.5,
 		pill_rect.position.y + pill_rect.size.y * 0.5 + float(font_sz) * 0.35
 	)
 	draw_string(
@@ -1520,32 +1565,32 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 		text_pos,
 		text,
 		HORIZONTAL_ALIGNMENT_LEFT,
-		-1,
+		draw_w,
 		font_sz,
 		Color(minf(1.0, accent.r + 0.06), minf(1.0, accent.g + 0.08), minf(1.0, accent.b + 0.10), alpha)
 	)
 
 
 func _draw_peak_banners(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: float) -> void:
-	var font_sz := clampi(int(round(min_dim * 0.032)), 16, 25)
+	var font_sz := clampi(int(round(min_dim * 0.036)), 22, 36)
 	for b in _peak_banners:
 		var t := clampf(float(b["age"]) / float(b["duration"]), 0.0, 1.0)
 		var alpha := 1.0 - pow(t, 1.8)
 		var alt := float(b["altitude"])
 		var is_record := bool(b["is_record"])
 		var text := String(b["text"])
-		var base_y := _alt_to_y(rect, alt) - orb_r * 1.9 - 26.0 * t
+		var base_y := _alt_to_y(rect, alt) - orb_r * 1.9 - 28.0 * t
 		var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
 		var pos := Vector2(cx - tw * 0.5, base_y)
-		var col := Color(1.0, 0.84, 0.36, alpha) if is_record else Color(0.32, 0.98, 1.0, alpha)
-		var shadow := Color(1.0, 0.18, 0.59, alpha * 0.65) if is_record else Color(0.05, 0.02, 0.14, alpha * 0.72)
+		var col := Color(0.98, 0.86, 0.54, alpha) if is_record else Color(0.56, 0.92, 0.96, alpha)
+		var shadow := Color(0.52, 0.24, 0.46, alpha * 0.68) if is_record else Color(0.05, 0.02, 0.14, alpha * 0.72)
 
-		draw_string(font, pos + Vector2(0.0, 2.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, shadow)
+		draw_string(font, pos + Vector2(0.0, 2.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, shadow)
 		draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, col)
 
 
 func _draw_popups(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: float) -> void:
-	var base_sz := clampi(int(round(min_dim * 0.032)), 15, 24)
+	var base_sz := clampi(int(round(min_dim * 0.034)), 20, 34)
 	for p in _popups:
 		var t := clampf(float(p["age"]) / float(p["duration"]), 0.0, 1.0)
 		var alpha := 1.0 - pow(t, 1.6)
@@ -1557,8 +1602,10 @@ func _draw_popups(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: flo
 		var draw_pos: Vector2
 		if p.has("fixed_screen_pos"):
 			var fpos: Vector2 = p["fixed_screen_pos"]
+			var min_x := rect.position.x + 12.0
+			var max_x := maxf(min_x, rect.end.x - tw - 12.0)
 			draw_pos = Vector2(
-				clampf(fpos.x - tw * 0.5, rect.position.x + 12.0, rect.end.x - tw - 12.0),
+				clampf(fpos.x - tw * 0.5, min_x, max_x),
 				fpos.y - 16.0 - 38.0 * t
 			)
 		else:
@@ -1567,26 +1614,26 @@ func _draw_popups(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: flo
 			var pos_y := _alt_to_y(rect, alt) - orb_r * 1.15 - lift
 			draw_pos = Vector2(cx + float(p["x_offset"]) - tw * 0.5, pos_y)
 
-		draw_string(font, draw_pos + Vector2(0.0, 1.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0.05, 0.01, 0.14, alpha * 0.72))
+		draw_string(font, draw_pos + Vector2(0.0, 2.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0.05, 0.015, 0.14, alpha * 0.74))
 		draw_string(font, draw_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(col.r, col.g, col.b, alpha))
 
 
 func _draw_tap_prompt(orb_center: Vector2, orb_r: float, font: Font, min_dim: float) -> void:
-	if _hint_alpha <= 0.01:
+	if _hint_alpha <= 0.01 or _active_challenge_key == "afk_ascent":
 		return
-	var pulse := 0.78 + 0.22 * sin(_elapsed * 2.6)
-	var hint_text := "T A P   T O   C L I M B"
-	var hint_size := clampi(int(round(min_dim * 0.028)), 13, 21)
+	var pulse := 1.0 if _reduced_motion else (0.78 + 0.22 * sin(_elapsed * 2.6))
+	var hint_text := "TAP TO CLIMB"
+	var hint_size := clampi(int(round(min_dim * 0.032)), 20, 32)
 	var str_w := font.get_string_size(hint_text, HORIZONTAL_ALIGNMENT_CENTER, -1, hint_size).x
-	var hint_pos := Vector2(orb_center.x - str_w * 0.5, orb_center.y - orb_r - 36.0)
+	var hint_pos := Vector2(orb_center.x - str_w * 0.5, orb_center.y - orb_r - 40.0)
 	draw_string(
 		font,
-		hint_pos + Vector2(0.0, 1.5),
+		hint_pos + Vector2(0.0, 2.0),
 		hint_text,
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		hint_size,
-		Color(1.0, 0.18, 0.62, _hint_alpha * pulse * 0.35)
+		Color(0.50, 0.24, 0.46, _hint_alpha * pulse * 0.48)
 	)
 	draw_string(
 		font,
@@ -1595,34 +1642,37 @@ func _draw_tap_prompt(orb_center: Vector2, orb_r: float, font: Font, min_dim: fl
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		hint_size,
-		Color(0.66, 0.96, 1.0, _hint_alpha * pulse)
+		Color(0.72, 0.94, 0.98, _hint_alpha * pulse)
 	)
 
 
 func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
-	var bar_center_y := rect.position.y + rect.size.y * 0.905
-	var bar_w := minf(rect.size.x * 0.64, 560.0)
+	var bar_center_y := rect.position.y + rect.size.y * 0.895
+	var bar_w := minf(rect.size.x * 0.76, 720.0)
 	var bar_x := rect.position.x + (rect.size.x - bar_w) * 0.5
-	var bar_h := 24.0
+	var bar_h := 28.0
 	var bar_top := bar_center_y - bar_h * 0.5
 	var current_charge := clampi(int(floor(_charge + 0.0001)), 0, _max_charge)
 
 	# Header micro-labels
 	if font != null:
-		var micro_sz := clampi(int(round(min_dim * 0.020)), 12, 16)
-		var label_y := bar_top - 8.0
+		var tracked_font := UIStyle.get_font_tracked()
+		if tracked_font == null:
+			tracked_font = font
+		var micro_sz := clampi(int(round(min_dim * 0.025)), 18, 26)
+		var label_y := bar_top - 12.0
 		draw_string(
-			font,
+			tracked_font,
 			Vector2(bar_x, label_y),
-			"P U L S E   C H A R G E",
+			"PULSE CHARGE",
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			micro_sz,
-			Color(0.82, 0.88, 1.0, 0.84)
+			Color(0.84, 0.90, 1.0, 0.88)
 		)
 		var count_txt := "%d / %d" % [current_charge, _max_charge]
 		var count_w := font.get_string_size(count_txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, micro_sz).x
-		var count_col := Color(0.94, 0.52, 0.60, 1.0) if _empty_charge_flash > 0.05 else Color(0.54, 0.88, 0.94, 0.92)
+		var count_col := Color(0.94, 0.54, 0.62, 1.0) if _empty_charge_flash > 0.05 else Color(0.54, 0.88, 0.94, 0.94)
 		draw_string(
 			font,
 			Vector2(bar_x + bar_w - count_w, label_y),
@@ -1634,12 +1684,12 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 		)
 
 		if _trampoline_level >= 1 and _perfect_bounces_total < 2 and _trampoline_impact_eta >= 0.0 and _trampoline_impact_eta <= 0.45:
-			var cue_alpha := lerpf(0.20, 0.68, clampf(1.0 - (_trampoline_impact_eta / 0.45), 0.0, 1.0))
+			var cue_alpha := lerpf(0.20, 0.72, clampf(1.0 - (_trampoline_impact_eta / 0.45), 0.0, 1.0))
 			var cue_txt := "TAP ON GOLD RING FOR PERFECT ×2"
 			var cue_w := font.get_string_size(cue_txt, HORIZONTAL_ALIGNMENT_CENTER, -1, micro_sz).x
 			draw_string(
 				font,
-				Vector2(bar_x + (bar_w - cue_w) * 0.5, label_y - 20.0),
+				Vector2(bar_x + (bar_w - cue_w) * 0.5, label_y - float(micro_sz) - 8.0),
 				cue_txt,
 				HORIZONTAL_ALIGNMENT_LEFT,
 				-1,
@@ -1648,11 +1698,12 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 			)
 
 		if _empty_charge_flash > 0.02:
-			var warn_txt := "LAND TO RECHARGE"
+			var warn_txt := "TAPS DISABLED (AFK TRIAL)" if _active_challenge_key == "afk_ascent" else "LAND TO RECHARGE"
 			var warn_w := font.get_string_size(warn_txt, HORIZONTAL_ALIGNMENT_CENTER, -1, micro_sz).x
+			var warn_y := minf(rect.end.y - 6.0, bar_top + bar_h + float(micro_sz) + 6.0)
 			draw_string(
 				font,
-				Vector2(bar_x + (bar_w - warn_w) * 0.5, bar_top + bar_h + 18.0),
+				Vector2(bar_x + (bar_w - warn_w) * 0.5, warn_y),
 				warn_txt,
 				HORIZONTAL_ALIGNMENT_LEFT,
 				-1,

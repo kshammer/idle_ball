@@ -27,6 +27,12 @@ window/handheld/orientation=1
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
+[gui]
+
+theme/default_font_multichannel_signed_distance_field=true
+theme/default_font_subpixel_positioning=1
+theme/default_font_antialiasing=1
+
 [input_devices]
 
 pointing/emulate_touch_from_mouse=true

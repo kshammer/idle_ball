@@ -55,7 +55,12 @@
 - [x] **Procedural Lo-Fi Ambient Pad & Organic Rhythm Cue:** Ultra-soft click-free breathing C3/G3/D4 drone synthesized inside `HarmonicAudio` with altitude-reactive shimmer and `SettingsWindow` toggle (`ambient_enabled` persisted), plus a one-time calm golden micro-hint (`"TAP ON GOLD RING FOR PERFECT ×2"`) that disappears forever after 2 Perfect Bounces.
 - [x] **Mobile App Store Release Packaging:** Custom lo-fi pastel Vaporwave vector app icon (`godot/icon.svg`), configured splash screen in `project.godot`, Android/iOS ARM64 library entries in `idle_ball.gdextension`, and executable `scripts/build_mobile.sh` cross-compile helper (`--target android|ios|all --check`).
 
-### Milestone 12 — Live Store Submission & Post-Launch Telemetry (Future)
+### Milestone 12 — Anti-Nausea Steady Camera, Store Filters, Full Bugfix Sweep & Mobile Typography Polish [DONE]
+- [x] **Ground-Anchored Steady-Window Anti-Nausea Camera & Reduced Motion:** Permanently grounded camera (`_camera_alt_m == 0.0`) with strictly non-pumping adaptive altitude envelope, zero descent zoom-pumping, static stars/horizon, and a `REDUCED MOTION` toggle in `SettingsWindow` wired to both `ArenaView` and `cosmic_backdrop.gdshader`.
+- [x] **Store Filter Bar, Flight Core Frame & Scroll/Interaction Fixes:** Dedicated `ALL | AFFORDABLE | FLIGHT | ROCKETS | IDLE` filter pills in `UPGRADES`, visually framed `FLIGHT CORE LOADOUT` box, `ALL | ACTIONABLE` toggles in `LAB` and `GOALS`, disabled `"DONE ★"` state for completed Cosmic Challenges, and `MOUSE_FILTER_PASS` / `MOUSE_FILTER_IGNORE` scroll-container touch-drag fixes.
+- [x] **Unified Mobile Typography, Touch-Target & Theme Style Pass (`ui_style.gd`):** MSDF + subpixel font rendering in `project.godot`, unified `FontVariation` weight/tracking hierarchy (`Regular`, `Semibold`, `Bold`, `Tracked`), strict `22px` mobile type floor (`22px → 80px` on `1080×1920`), generous `64–106px` mobile touch targets, 2-column cosmetic grids, theme-aware calm lo-fi pastel glass palettes across all 4 themes, custom slim pastel scrollbars & touch-friendly `HSlider` grabber, safe-area inset propagation into Store & Settings modals, larger `80px` Starlight Comet hit radius, and crisp high-DPI `ArenaView` canvas typography.
+
+### Milestone 13 — Live Store Submission & Post-Launch Telemetry (Future)
 - [ ] **Signed Release Builds:** Run `scripts/build_mobile.sh --target android|ios` on release CI / macOS Xcode runners and export signed Android AAB & iOS IPA bundles.
 - [ ] **Store Listing & Privacy Manifest:** App Store screenshots, privacy policy manifest, and store review submission.
 

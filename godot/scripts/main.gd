@@ -3,8 +3,10 @@ extends Control
 const SAVE_PATH := "user://skyclimb_save.json"
 const PREFS_PATH := "user://skyclimb_prefs.json"
 const AUTOSAVE_INTERVAL_SEC := 10.0
+const MODAL_SYNC_INTERVAL_SEC := 0.2
 const SettingsWindowScript := preload("res://scripts/settings_window.gd")
 const StoreServicesScript := preload("res://scripts/store_services.gd")
+const UIStyle := preload("res://scripts/ui_style.gd")
 
 var _sim: Node
 var _audio: HarmonicAudio
@@ -14,12 +16,19 @@ var _store_window: StoreWindow
 var _settings_window: Control
 var _safe_margin: MarginContainer
 var _backdrop_mat: ShaderMaterial
+var _hud_panel_style: StyleBoxFlat
+var _hud_title_label: Label
+var _zone_fill_style: StyleBoxFlat
+var _zone_meta_row: HBoxContainer
+var _store_badge_style: StyleBoxFlat
 
 var _theme_id: int = 0
 var _synth_id: int = 0
 var _sfx_volume: float = 0.85
+var _sfx_muted: bool = false
 var _haptics_enabled: bool = true
 var _ambient_enabled: bool = true
+var _reduced_motion: bool = false
 
 var _energy_label: Label
 var _eps_label: Label
@@ -52,8 +61,10 @@ var _victory_overlay: Control
 var _victory_desc_label: Label
 var _autosave_timer: float = 0.0
 var _clock_tick_timer: float = 0.0
+var _modal_sync_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
+var _biome_envelope_alt: float = 0.0
 var _zone_mood: float = 0.0
 var _zone_level_smooth: float = 0.0
 var _biome_progress_smooth: float = 0.0
@@ -62,6 +73,7 @@ var _biome_progress_smooth: float = 0.0
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	theme = UIStyle.build_app_theme(_theme_id)
 
 	_init_simulation()
 	_init_audio()
@@ -105,9 +117,20 @@ func get_audio() -> HarmonicAudio:
 	return _audio
 
 
+func _close_competing_overlays() -> void:
+	if _reset_overlay != null:
+		_reset_overlay.visible = false
+	if _offline_overlay != null:
+		_offline_overlay.visible = false
+	if _victory_overlay != null:
+		_victory_overlay.visible = false
+
+
 func open_settings() -> void:
 	if _settings_window == null:
 		return
+	close_store()
+	_close_competing_overlays()
 	if _sim != null:
 		_settings_window.update_stats(_sim.get_hud_snapshot())
 		_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
@@ -122,6 +145,8 @@ func close_settings() -> void:
 func open_store() -> void:
 	if _store_window == null:
 		return
+	close_settings()
+	_close_competing_overlays()
 	if _sim != null:
 		_sync_store_window(_sim.get_hud_snapshot())
 	_store_window.open_store()
@@ -239,6 +264,8 @@ func _build_ui() -> void:
 	_store_window.challenge_exit_requested.connect(_on_challenge_exit_requested)
 	_store_window.astral_beacon_requested.connect(_on_astral_beacon_requested)
 	_store_window.bounty_claim_requested.connect(_on_bounty_claim_requested)
+	_store_window.tab_changed.connect(_on_store_view_changed)
+	_store_window.filter_changed.connect(_on_store_filter_changed)
 	add_child(_store_window)
 
 	# 7. Reset Confirmation, Offline Earnings & Astral Beacon Victory Overlays (hidden initially)
@@ -259,6 +286,7 @@ func _build_ui() -> void:
 	_settings_window.volume_changed.connect(_on_volume_changed)
 	_settings_window.haptics_toggled.connect(_on_haptics_toggled)
 	_settings_window.ambient_toggled.connect(_on_ambient_toggled)
+	_settings_window.reduced_motion_toggled.connect(_on_reduced_motion_toggled)
 	_settings_window.orb_skin_selected.connect(_on_orb_skin_selected)
 	_settings_window.trail_style_selected.connect(_on_trail_style_selected)
 	_settings_window.supporter_purchase_requested.connect(_on_supporter_purchase_requested)
@@ -269,19 +297,20 @@ func _build_ui() -> void:
 
 
 func _build_hud_panel() -> PanelContainer:
+	var pal := UIStyle.get_palette(_theme_id)
 	var panel := PanelContainer.new()
 	panel.name = "HudPanel"
-	var style := _make_glass_style(
-		Color(0.085, 0.045, 0.165, 0.78),
-		Color(0.84, 0.44, 0.72, 0.38),
-		22,
-		22,
-		14
+	_hud_panel_style = UIStyle.make_glass_style(
+		pal["glass_bg"],
+		pal["border"],
+		24,
+		24,
+		16
 	)
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _hud_panel_style)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 6)
+	vbox.add_theme_constant_override("separation", 8)
 	panel.add_child(vbox)
 
 	# Header row
@@ -289,23 +318,25 @@ func _build_hud_panel() -> PanelContainer:
 	header.add_theme_constant_override("separation", 10)
 	vbox.add_child(header)
 
-	var title := Label.new()
-	title.text = "S K Y   C L I M B"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	title.add_theme_font_size_override("font_size", 19)
-	title.add_theme_color_override("font_color", Color(0.94, 0.70, 0.88, 0.92))
-	header.add_child(title)
+	_hud_title_label = Label.new()
+	_hud_title_label.text = "COSMIC PULSE"
+	_hud_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud_title_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_hud_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_hud_title_label.add_theme_font_override("font", UIStyle.get_font_tracked())
+	_hud_title_label.add_theme_font_size_override("font_size", UIStyle.FONT_SUBTITLE)
+	_hud_title_label.add_theme_color_override("font_color", Color(0.94, 0.76, 0.90, 0.94))
+	header.add_child(_hud_title_label)
 
-	_sound_button = _make_pill_button("SFX ON", Color(0.46, 0.84, 0.92, 0.60))
+	_sound_button = _make_pill_button("SFX ON", Color(0.50, 0.86, 0.92, 0.66))
 	_sound_button.pressed.connect(_on_sound_pressed)
 	header.add_child(_sound_button)
 
-	_opts_button = _make_pill_button("OPTS", Color(0.76, 0.62, 0.98, 0.65))
+	_opts_button = _make_pill_button("OPTS", Color(0.76, 0.64, 0.96, 0.68))
 	_opts_button.pressed.connect(open_settings)
 	header.add_child(_opts_button)
 
-	_reset_button = _make_pill_button("RESET", Color(0.88, 0.46, 0.70, 0.60))
+	_reset_button = _make_pill_button("RESET", Color(0.88, 0.52, 0.74, 0.66))
 	_reset_button.pressed.connect(_on_reset_pressed)
 	header.add_child(_reset_button)
 
@@ -318,31 +349,34 @@ func _build_hud_panel() -> PanelContainer:
 	_energy_label.name = "EnergyLabel"
 	_energy_label.text = "0"
 	_energy_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_energy_label.add_theme_font_size_override("font_size", 66)
-	_energy_label.add_theme_color_override("font_color", Color(0.94, 0.97, 0.99, 1.0))
-	_energy_label.add_theme_color_override("font_shadow_color", Color(0.82, 0.36, 0.66, 0.35))
+	_energy_label.add_theme_font_override("font", UIStyle.get_font_bold())
+	_energy_label.add_theme_font_size_override("font_size", UIStyle.FONT_HERO)
+	_energy_label.add_theme_color_override("font_color", Color(0.95, 0.97, 0.99, 1.0))
+	_energy_label.add_theme_color_override("font_shadow_color", Color(0.78, 0.42, 0.68, 0.34))
 	_energy_label.add_theme_constant_override("shadow_offset_x", 0)
 	_energy_label.add_theme_constant_override("shadow_offset_y", 3)
 	energy_box.add_child(_energy_label)
 
 	var energy_caption := Label.new()
-	energy_caption.text = "E N E R G Y"
+	energy_caption.text = "ENERGY"
 	energy_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	energy_caption.add_theme_font_size_override("font_size", 15)
-	energy_caption.add_theme_color_override("font_color", Color(0.86, 0.72, 0.90, 0.76))
+	energy_caption.add_theme_font_override("font", UIStyle.get_font_tracked())
+	energy_caption.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	energy_caption.add_theme_color_override("font_color", Color(0.86, 0.76, 0.92, 0.80))
 	energy_box.add_child(energy_caption)
 
 	# Compact stats strip: EpsLabel • AltLabel • BestLabel
 	var stats_row := HBoxContainer.new()
 	stats_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	stats_row.add_theme_constant_override("separation", 16)
+	stats_row.add_theme_constant_override("separation", 18)
 	vbox.add_child(stats_row)
 
 	_eps_label = Label.new()
 	_eps_label.name = "EpsLabel"
-	_eps_label.text = "+0.0/s"
-	_eps_label.add_theme_font_size_override("font_size", 21)
-	_eps_label.add_theme_color_override("font_color", Color(0.50, 0.88, 0.94, 0.96))
+	_eps_label.text = "0.0/s"
+	_eps_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_eps_label.add_theme_font_size_override("font_size", UIStyle.FONT_STAT)
+	_eps_label.add_theme_color_override("font_color", Color(0.52, 0.88, 0.94, 0.96))
 	stats_row.add_child(_eps_label)
 
 	stats_row.add_child(_make_stat_divider())
@@ -350,8 +384,9 @@ func _build_hud_panel() -> PanelContainer:
 	_alt_label = Label.new()
 	_alt_label.name = "AltLabel"
 	_alt_label.text = "ALT 0.0m"
-	_alt_label.add_theme_font_size_override("font_size", 21)
-	_alt_label.add_theme_color_override("font_color", Color(0.94, 0.70, 0.88, 0.96))
+	_alt_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_alt_label.add_theme_font_size_override("font_size", UIStyle.FONT_STAT)
+	_alt_label.add_theme_color_override("font_color", Color(0.94, 0.74, 0.88, 0.96))
 	stats_row.add_child(_alt_label)
 
 	stats_row.add_child(_make_stat_divider())
@@ -359,126 +394,127 @@ func _build_hud_panel() -> PanelContainer:
 	_best_label = Label.new()
 	_best_label.name = "BestLabel"
 	_best_label.text = "BEST 0.0m"
-	_best_label.add_theme_font_size_override("font_size", 21)
-	_best_label.add_theme_color_override("font_color", Color.hex(0xFFD166FF))
+	_best_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_best_label.add_theme_font_size_override("font_size", UIStyle.FONT_STAT)
+	_best_label.add_theme_color_override("font_color", Color(0.97, 0.82, 0.50, 0.98))
 	stats_row.add_child(_best_label)
 
-	# Compact Zone & Shards row
-	var zone_row := HBoxContainer.new()
-	zone_row.name = "ZoneShardsRow"
-	zone_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	zone_row.add_theme_constant_override("separation", 12)
-	vbox.add_child(zone_row)
-
+	# Row A: Zone name & multiplier (left-aligned with ellipsis, zero horizontal overflow)
 	_zone_label = Label.new()
 	_zone_label.name = "ZoneLabel"
 	_zone_label.text = "NEON GRID • 1.0x  (Next: 50m)"
-	_zone_label.add_theme_font_size_override("font_size", 17)
-	_zone_label.add_theme_color_override("font_color", Color(0.84, 0.78, 0.96, 0.92))
-	zone_row.add_child(_zone_label)
+	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_zone_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_zone_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_zone_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_zone_label.add_theme_font_size_override("font_size", 23)
+	_zone_label.add_theme_color_override("font_color", Color(0.86, 0.80, 0.96, 0.94))
+	vbox.add_child(_zone_label)
+
+	# Row B: Centered Shards / Prisms / Streak (auto-hides cleanly when empty)
+	_zone_meta_row = HBoxContainer.new()
+	_zone_meta_row.name = "ZoneShardsRow"
+	_zone_meta_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_zone_meta_row.add_theme_constant_override("separation", 14)
+	_zone_meta_row.visible = false
+	vbox.add_child(_zone_meta_row)
 
 	_zone_shards_divider = _make_stat_divider()
 	_zone_shards_divider.visible = false
-	zone_row.add_child(_zone_shards_divider)
+	_zone_meta_row.add_child(_zone_shards_divider)
 
 	_shards_label = Label.new()
 	_shards_label.name = "ShardsLabel"
 	_shards_label.text = "★ 0 SHARDS"
 	_shards_label.visible = false
-	_shards_label.add_theme_font_size_override("font_size", 17)
-	_shards_label.add_theme_color_override("font_color", Color(0.96, 0.78, 0.50, 0.98))
-	zone_row.add_child(_shards_label)
+	_shards_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_shards_label.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	_shards_label.add_theme_color_override("font_color", Color(0.96, 0.80, 0.52, 0.98))
+	_zone_meta_row.add_child(_shards_label)
 
 	_combo_divider = _make_stat_divider()
 	_combo_divider.visible = false
-	zone_row.add_child(_combo_divider)
+	_zone_meta_row.add_child(_combo_divider)
 
 	_combo_label = Label.new()
 	_combo_label.name = "ComboLabel"
 	_combo_label.text = "COMBO 1.0x"
 	_combo_label.visible = false
-	_combo_label.add_theme_font_size_override("font_size", 17)
-	_combo_label.add_theme_color_override("font_color", Color(0.56, 0.92, 0.96, 0.96))
-	zone_row.add_child(_combo_label)
+	_combo_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_combo_label.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	_combo_label.add_theme_color_override("font_color", Color(0.56, 0.90, 0.95, 0.96))
+	_zone_meta_row.add_child(_combo_label)
 
-	# Sleek 6px pastel next-zone progress bar
+	# Sleek 8px pastel next-zone progress bar
 	_zone_progress_bar = ProgressBar.new()
 	_zone_progress_bar.name = "ZoneProgressBar"
-	_zone_progress_bar.custom_minimum_size = Vector2(0, 6)
+	_zone_progress_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_zone_progress_bar.custom_minimum_size = Vector2(0, 8)
 	_zone_progress_bar.show_percentage = false
 	_zone_progress_bar.min_value = 0.0
 	_zone_progress_bar.max_value = 1.0
 	var zp_bg := StyleBoxFlat.new()
-	zp_bg.bg_color = Color(0.14, 0.07, 0.24, 0.86)
-	zp_bg.set_corner_radius_all(3)
-	var zp_fill := StyleBoxFlat.new()
-	zp_fill.bg_color = Color(0.52, 0.88, 0.94, 0.88)
-	zp_fill.set_corner_radius_all(3)
+	zp_bg.bg_color = Color(0.14, 0.075, 0.24, 0.86)
+	zp_bg.set_corner_radius_all(4)
+	_zone_fill_style = StyleBoxFlat.new()
+	_zone_fill_style.bg_color = pal["accent_primary"]
+	_zone_fill_style.set_corner_radius_all(4)
 	_zone_progress_bar.add_theme_stylebox_override("background", zp_bg)
-	_zone_progress_bar.add_theme_stylebox_override("fill", zp_fill)
+	_zone_progress_bar.add_theme_stylebox_override("fill", _zone_fill_style)
 	vbox.add_child(_zone_progress_bar)
 
-	# Quiet Next-Cliff breadcrumb & active 2h Cosmic Event / Overdrive indicator
-	var goal_row := HBoxContainer.new()
-	goal_row.name = "GoalEventRow"
-	goal_row.add_theme_constant_override("separation", 10)
-	vbox.add_child(goal_row)
+	# Stacked Next-Cliff breadcrumb & active 2h Cosmic Event / Overdrive indicator (zero squeeze!)
+	var goal_col := VBoxContainer.new()
+	goal_col.name = "GoalEventRow"
+	goal_col.add_theme_constant_override("separation", 4)
+	vbox.add_child(goal_col)
 
 	_next_goal_label = Label.new()
 	_next_goal_label.name = "NextGoalLabel"
 	_next_goal_label.text = "NEXT CLIFF: Vapor Trampoline (200 ⚡)"
 	_next_goal_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_next_goal_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_next_goal_label.add_theme_font_size_override("font_size", 15)
-	_next_goal_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.96, 0.86))
-	goal_row.add_child(_next_goal_label)
+	_next_goal_label.add_theme_font_override("font", UIStyle.get_font_regular())
+	_next_goal_label.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	_next_goal_label.add_theme_color_override("font_color", Color(0.80, 0.86, 0.96, 0.88))
+	goal_col.add_child(_next_goal_label)
 
 	_cosmic_event_label = Label.new()
 	_cosmic_event_label.name = "CosmicEventLabel"
 	_cosmic_event_label.text = "SOLAR WIND • +35%"
-	_cosmic_event_label.add_theme_font_size_override("font_size", 15)
-	_cosmic_event_label.add_theme_color_override("font_color", Color(0.96, 0.80, 0.56, 0.92))
-	goal_row.add_child(_cosmic_event_label)
+	_cosmic_event_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cosmic_event_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cosmic_event_label.add_theme_font_override("font", UIStyle.get_font_semibold())
+	_cosmic_event_label.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	_cosmic_event_label.add_theme_color_override("font_color", Color(0.96, 0.82, 0.56, 0.94))
+	goal_col.add_child(_cosmic_event_label)
 
 	return panel
 
 
 func _build_store_bar() -> CenterContainer:
+	var pal := UIStyle.get_palette(_theme_id)
 	var bar := CenterContainer.new()
 	bar.name = "StoreBar"
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	_store_button = Button.new()
 	_store_button.name = "StoreButton"
-	_store_button.custom_minimum_size = Vector2(360, 88)
+	_store_button.custom_minimum_size = Vector2(480, 106)
 	_store_button.focus_mode = Control.FOCUS_NONE
 	_store_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_store_button.pressed.connect(open_store)
 
-	_store_btn_normal = _make_glass_style(
-		Color(0.09, 0.035, 0.19, 0.88),
-		Color(0.95, 0.24, 0.68, 0.72),
-		44,
-		28,
-		12
-	)
-	_store_btn_hover = _make_glass_style(
-		Color(0.15, 0.06, 0.30, 0.95),
-		Color(0.0, 0.96, 1.0, 0.92),
-		44,
-		28,
-		12
-	)
-	_store_btn_pressed = _make_glass_style(
-		Color(0.07, 0.025, 0.15, 0.98),
-		Color(1.0, 0.32, 0.74, 0.95),
-		44,
-		28,
-		12
-	)
+	var base_bg: Color = pal["panel_bg"]
+	var base_bdr: Color = pal["accent_secondary"]
+	var hover_bdr: Color = pal["accent_primary"]
+	_store_btn_normal = UIStyle.make_glass_style(base_bg, Color(base_bdr.r, base_bdr.g, base_bdr.b, 0.72), 53, 32, 14)
+	_store_btn_hover = UIStyle.make_glass_style(base_bg.lightened(0.08), Color(hover_bdr.r, hover_bdr.g, hover_bdr.b, 0.90), 53, 32, 14)
+	_store_btn_pressed = UIStyle.make_glass_style(base_bg.darkened(0.08), Color(base_bdr.r, base_bdr.g, base_bdr.b, 0.90), 53, 32, 14)
 	_store_button.add_theme_stylebox_override("normal", _store_btn_normal)
 	_store_button.add_theme_stylebox_override("hover", _store_btn_hover)
 	_store_button.add_theme_stylebox_override("pressed", _store_btn_pressed)
+	_store_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	bar.add_child(_store_button)
 
 	var content_center := CenterContainer.new()
@@ -489,45 +525,42 @@ func _build_store_bar() -> CenterContainer:
 	var hbox := HBoxContainer.new()
 	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	hbox.add_theme_constant_override("separation", 14)
+	hbox.add_theme_constant_override("separation", 16)
 	content_center.add_child(hbox)
 
 	var store_lbl := Label.new()
-	store_lbl.text = "S T O R E"
+	store_lbl.text = "STORE"
 	store_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	store_lbl.add_theme_font_size_override("font_size", 28)
-	store_lbl.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0))
+	store_lbl.add_theme_font_override("font", UIStyle.get_font_bold_tracked())
+	store_lbl.add_theme_font_size_override("font_size", UIStyle.FONT_H1)
+	store_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 1.0))
 	hbox.add_child(store_lbl)
 
 	_store_badge = PanelContainer.new()
 	_store_badge.name = "StoreBadge"
 	_store_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_store_badge.custom_minimum_size = Vector2(44, 44)
 	_store_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_store_badge.visible = false
-	var badge_style := StyleBoxFlat.new()
-	badge_style.bg_color = Color(1.0, 0.18, 0.59, 0.98)
-	badge_style.border_color = Color(1.0, 0.80, 0.92, 0.96)
-	badge_style.border_width_left = 2
-	badge_style.border_width_top = 2
-	badge_style.border_width_right = 2
-	badge_style.border_width_bottom = 2
-	badge_style.corner_radius_top_left = 18
-	badge_style.corner_radius_top_right = 18
-	badge_style.corner_radius_bottom_right = 18
-	badge_style.corner_radius_bottom_left = 18
-	badge_style.content_margin_left = 12
-	badge_style.content_margin_right = 12
-	badge_style.content_margin_top = 2
-	badge_style.content_margin_bottom = 2
-	_store_badge.add_theme_stylebox_override("panel", badge_style)
+	_store_badge_style = UIStyle.make_glass_style(
+		pal["badge_bg"],
+		pal["badge_border"],
+		22,
+		14,
+		4
+	)
+	_store_badge.add_theme_stylebox_override("panel", _store_badge_style)
 	hbox.add_child(_store_badge)
 
 	_store_badge_label = Label.new()
 	_store_badge_label.name = "StoreBadgeLabel"
 	_store_badge_label.text = "0"
+	_store_badge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_store_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_store_badge_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_store_badge_label.add_theme_font_size_override("font_size", 20)
-	_store_badge_label.add_theme_color_override("font_color", Color(1.0, 0.98, 1.0, 1.0))
+	_store_badge_label.add_theme_font_override("font", UIStyle.get_font_bold())
+	_store_badge_label.add_theme_font_size_override("font_size", UIStyle.FONT_SUBTITLE)
+	_store_badge_label.add_theme_color_override("font_color", Color(1.0, 0.98, 0.99, 1.0))
 	_store_badge.add_child(_store_badge_label)
 
 	return bar
@@ -537,7 +570,7 @@ func _build_reset_overlay() -> Control:
 	var overlay := ColorRect.new()
 	overlay.name = "ResetOverlay"
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.color = Color(0.03, 0.01, 0.09, 0.78)
+	overlay.color = Color(0.035, 0.015, 0.095, 0.80)
 	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	overlay.visible = false
 
@@ -546,24 +579,25 @@ func _build_reset_overlay() -> Control:
 	overlay.add_child(center)
 
 	var modal := PanelContainer.new()
-	modal.custom_minimum_size = Vector2(680, 0)
-	modal.add_theme_stylebox_override("panel", _make_glass_style(
-		Color(0.08, 0.03, 0.17, 0.95),
-		Color(1.0, 0.26, 0.66, 0.72),
-		22,
-		32,
-		28
+	modal.custom_minimum_size = Vector2(880, 0)
+	modal.add_theme_stylebox_override("panel", UIStyle.make_glass_style(
+		Color(0.09, 0.045, 0.18, 0.96),
+		Color(0.88, 0.52, 0.74, 0.74),
+		26,
+		36,
+		32
 	))
 	center.add_child(modal)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 18)
+	vbox.add_theme_constant_override("separation", 22)
 	modal.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "Reset SkyClimb?"
+	title.text = "Reset Cosmic Pulse?"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_font_override("font", UIStyle.get_font_bold())
+	title.add_theme_font_size_override("font_size", UIStyle.FONT_H1)
 	title.add_theme_color_override("font_color", Color(0.96, 0.96, 1.0, 1.0))
 	vbox.add_child(title)
 
@@ -571,20 +605,22 @@ func _build_reset_overlay() -> Control:
 	desc.text = "All Energy, Best Altitude, Sky Zones, Starlight Shards, Trampoline, Rockets, and Upgrades will return to initial state."
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	desc.add_theme_font_size_override("font_size", 21)
-	desc.add_theme_color_override("font_color", Color(0.84, 0.72, 0.96, 0.88))
+	desc.add_theme_font_override("font", UIStyle.get_font_regular())
+	desc.add_theme_font_size_override("font_size", UIStyle.FONT_SUBTITLE)
+	desc.add_theme_constant_override("line_spacing", 6)
+	desc.add_theme_color_override("font_color", Color(0.86, 0.78, 0.96, 0.90))
 	vbox.add_child(desc)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 20)
+	btn_row.add_theme_constant_override("separation", 24)
 	vbox.add_child(btn_row)
 
-	var cancel_btn := _make_modal_button("Cancel", Color(0.11, 0.05, 0.24, 0.92), Color(0.0, 0.92, 1.0, 0.72))
+	var cancel_btn := _make_modal_button("Cancel", Color(0.11, 0.16, 0.28, 0.94), Color(0.52, 0.86, 0.92, 0.78))
 	cancel_btn.pressed.connect(_on_reset_cancelled)
 	btn_row.add_child(cancel_btn)
 
-	var confirm_btn := _make_modal_button("Reset", Color(0.42, 0.08, 0.34, 0.95), Color(1.0, 0.28, 0.68, 0.92))
+	var confirm_btn := _make_modal_button("Reset", Color(0.36, 0.12, 0.30, 0.95), Color(0.90, 0.52, 0.74, 0.88))
 	confirm_btn.pressed.connect(_on_reset_confirmed)
 	btn_row.add_child(confirm_btn)
 
@@ -595,7 +631,7 @@ func _build_offline_overlay() -> Control:
 	var overlay := ColorRect.new()
 	overlay.name = "OfflineOverlay"
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.color = Color(0.03, 0.01, 0.09, 0.78)
+	overlay.color = Color(0.035, 0.015, 0.095, 0.80)
 	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	overlay.visible = false
 
@@ -604,25 +640,26 @@ func _build_offline_overlay() -> Control:
 	overlay.add_child(center)
 
 	var modal := PanelContainer.new()
-	modal.custom_minimum_size = Vector2(680, 0)
-	modal.add_theme_stylebox_override("panel", _make_glass_style(
-		Color(0.085, 0.045, 0.18, 0.95),
-		Color(0.48, 0.88, 0.94, 0.78),
-		22,
-		32,
-		28
+	modal.custom_minimum_size = Vector2(880, 0)
+	modal.add_theme_stylebox_override("panel", UIStyle.make_glass_style(
+		Color(0.085, 0.05, 0.185, 0.96),
+		Color(0.52, 0.88, 0.94, 0.78),
+		26,
+		36,
+		32
 	))
 	center.add_child(modal)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 18)
+	vbox.add_theme_constant_override("separation", 22)
 	modal.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "W E L C O M E   B A C K"
+	title.text = "WELCOME BACK"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 30)
-	title.add_theme_color_override("font_color", Color(0.96, 0.86, 0.62, 1.0))
+	title.add_theme_font_override("font", UIStyle.get_font_bold_tracked())
+	title.add_theme_font_size_override("font_size", UIStyle.FONT_H1)
+	title.add_theme_color_override("font_color", Color(0.97, 0.86, 0.62, 1.0))
 	vbox.add_child(title)
 
 	_offline_desc_label = Label.new()
@@ -630,20 +667,22 @@ func _build_offline_overlay() -> Control:
 	_offline_desc_label.text = ""
 	_offline_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_offline_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_offline_desc_label.add_theme_font_size_override("font_size", 22)
-	_offline_desc_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.94))
+	_offline_desc_label.add_theme_font_override("font", UIStyle.get_font_regular())
+	_offline_desc_label.add_theme_font_size_override("font_size", UIStyle.FONT_SUBTITLE)
+	_offline_desc_label.add_theme_constant_override("line_spacing", 6)
+	_offline_desc_label.add_theme_color_override("font_color", Color(0.90, 0.95, 1.0, 0.95))
 	vbox.add_child(_offline_desc_label)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 16)
+	btn_row.add_theme_constant_override("separation", 22)
 	vbox.add_child(btn_row)
 
-	var collect_btn := _make_modal_button("Collect ⚡", Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92))
+	var collect_btn := _make_modal_button("Collect ⚡", Color(0.09, 0.24, 0.34, 0.95), Color(0.52, 0.88, 0.94, 0.92))
 	collect_btn.pressed.connect(func() -> void: _offline_overlay.visible = false)
 	btn_row.add_child(collect_btn)
 
-	_offline_double_button = _make_modal_button("2× Overdrive ⚡", Color(0.32, 0.12, 0.34, 0.95), Color(0.96, 0.78, 0.50, 0.94))
+	_offline_double_button = _make_modal_button("2× Overdrive ⚡", Color(0.32, 0.13, 0.34, 0.95), Color(0.96, 0.80, 0.52, 0.94))
 	_offline_double_button.pressed.connect(_on_offline_double_pressed)
 	btn_row.add_child(_offline_double_button)
 
@@ -654,7 +693,7 @@ func _build_victory_overlay() -> Control:
 	var overlay := ColorRect.new()
 	overlay.name = "VictoryOverlay"
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	overlay.color = Color(0.03, 0.01, 0.09, 0.82)
+	overlay.color = Color(0.035, 0.015, 0.095, 0.84)
 	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	overlay.visible = false
 
@@ -663,25 +702,26 @@ func _build_victory_overlay() -> Control:
 	overlay.add_child(center)
 
 	var modal := PanelContainer.new()
-	modal.custom_minimum_size = Vector2(700, 0)
-	modal.add_theme_stylebox_override("panel", _make_glass_style(
-		Color(0.09, 0.05, 0.21, 0.96),
-		Color(0.96, 0.82, 0.52, 0.90),
-		24,
-		34,
-		30
+	modal.custom_minimum_size = Vector2(900, 0)
+	modal.add_theme_stylebox_override("panel", UIStyle.make_glass_style(
+		Color(0.095, 0.055, 0.215, 0.96),
+		Color(0.96, 0.82, 0.54, 0.88),
+		26,
+		38,
+		34
 	))
 	center.add_child(modal)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 18)
+	vbox.add_theme_constant_override("separation", 22)
 	modal.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "★  A S T R A L   B E A C O N   L I T  ★"
+	title.text = "★ ASTRAL BEACON LIT ★"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 28)
-	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.58, 1.0))
+	title.add_theme_font_override("font", UIStyle.get_font_bold_tracked())
+	title.add_theme_font_size_override("font_size", UIStyle.FONT_H1)
+	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60, 1.0))
 	vbox.add_child(title)
 
 	_victory_desc_label = Label.new()
@@ -689,15 +729,18 @@ func _build_victory_overlay() -> Control:
 	_victory_desc_label.text = ""
 	_victory_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_victory_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_victory_desc_label.add_theme_font_size_override("font_size", 21)
-	_victory_desc_label.add_theme_color_override("font_color", Color(0.90, 0.94, 1.0, 0.96))
+	_victory_desc_label.add_theme_font_override("font", UIStyle.get_font_regular())
+	_victory_desc_label.add_theme_font_size_override("font_size", UIStyle.FONT_SUBTITLE)
+	_victory_desc_label.add_theme_constant_override("line_spacing", 6)
+	_victory_desc_label.add_theme_color_override("font_color", Color(0.91, 0.95, 1.0, 0.96))
 	vbox.add_child(_victory_desc_label)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(btn_row)
 
-	var cont_btn := _make_modal_button("Endless Ascent ★", Color(0.24, 0.12, 0.42, 0.96), Color(0.96, 0.82, 0.52, 0.94))
+	var cont_btn := _make_modal_button("Endless Ascent ★", Color(0.24, 0.13, 0.42, 0.96), Color(0.96, 0.82, 0.54, 0.94))
+	cont_btn.custom_minimum_size = Vector2(360, 88)
 	cont_btn.pressed.connect(func() -> void: _victory_overlay.visible = false)
 	btn_row.add_child(cont_btn)
 
@@ -707,68 +750,41 @@ func _build_victory_overlay() -> Control:
 func _make_stat_divider() -> Label:
 	var lbl := Label.new()
 	lbl.text = "•"
-	lbl.add_theme_font_size_override("font_size", 18)
-	lbl.add_theme_color_override("font_color", Color(0.82, 0.44, 0.84, 0.62))
+	lbl.add_theme_font_override("font", UIStyle.get_font_semibold())
+	lbl.add_theme_font_size_override("font_size", UIStyle.FONT_BODY)
+	lbl.add_theme_color_override("font_color", Color(0.82, 0.56, 0.86, 0.66))
 	return lbl
-
-
-func _make_glass_style(
-	bg: Color,
-	border: Color,
-	radius: int,
-	margin_x: int,
-	margin_y: int
-) -> StyleBoxFlat:
-	var s := StyleBoxFlat.new()
-	s.bg_color = bg
-	s.border_color = border
-	s.border_width_left = 2
-	s.border_width_top = 2
-	s.border_width_right = 2
-	s.border_width_bottom = 2
-	s.corner_radius_top_left = radius
-	s.corner_radius_top_right = radius
-	s.corner_radius_bottom_right = radius
-	s.corner_radius_bottom_left = radius
-	s.content_margin_left = margin_x
-	s.content_margin_right = margin_x
-	s.content_margin_top = margin_y
-	s.content_margin_bottom = margin_y
-	return s
 
 
 func _make_pill_button(label_text: String, border_col: Color) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
+	btn.custom_minimum_size = Vector2(0, 68)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.add_theme_font_size_override("font_size", 16)
-	btn.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.95))
-	btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
-	btn.add_theme_color_override("font_pressed_color", Color(0.75, 0.92, 1.0, 1.0))
-
-	var normal := _make_glass_style(Color(0.10, 0.04, 0.20, 0.85), border_col, 12, 14, 6)
-	var hover := _make_glass_style(Color(0.16, 0.07, 0.32, 0.94), border_col.lightened(0.2), 12, 14, 6)
-	var pressed := _make_glass_style(Color(0.08, 0.03, 0.16, 0.98), border_col, 12, 14, 6)
-
-	btn.add_theme_stylebox_override("normal", normal)
-	btn.add_theme_stylebox_override("hover", hover)
-	btn.add_theme_stylebox_override("pressed", pressed)
+	btn.add_theme_font_override("font", UIStyle.get_font_semibold())
+	btn.add_theme_font_size_override("font_size", UIStyle.FONT_CAPTION)
+	UIStyle.apply_button_states(
+		btn,
+		Color(0.11, 0.055, 0.21, 0.86),
+		border_col,
+		16,
+		18,
+		10,
+		Color(0.92, 0.96, 1.0, 0.96)
+	)
 	return btn
 
 
 func _make_modal_button(label_text: String, bg: Color, border: Color) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
-	btn.custom_minimum_size = Vector2(200, 62)
+	btn.custom_minimum_size = Vector2(280, 88)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.add_theme_font_size_override("font_size", 24)
-	btn.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 1.0))
-
-	btn.add_theme_stylebox_override("normal", _make_glass_style(bg, border, 14, 24, 10))
-	btn.add_theme_stylebox_override("hover", _make_glass_style(bg.lightened(0.1), border.lightened(0.15), 14, 24, 10))
-	btn.add_theme_stylebox_override("pressed", _make_glass_style(bg.darkened(0.12), border, 14, 24, 10))
+	btn.add_theme_font_override("font", UIStyle.get_font_semibold())
+	btn.add_theme_font_size_override("font_size", UIStyle.FONT_STAT)
+	UIStyle.apply_button_states(btn, bg, border, 18, 28, 14, Color(0.97, 0.98, 1.0, 1.0))
 	return btn
 
 
@@ -877,7 +893,13 @@ func _process(delta: float) -> void:
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt, _sim.get_sky_rings())
 	_sync_backdrop_uniforms(hud, dt)
-	_refresh_ui(hud)
+
+	_modal_sync_timer += dt
+	var sync_modals := false
+	if _modal_sync_timer >= MODAL_SYNC_INTERVAL_SEC:
+		_modal_sync_timer = 0.0
+		sync_modals = true
+	_refresh_ui(hud, sync_modals)
 
 	_autosave_timer += dt
 	if _autosave_timer >= AUTOSAVE_INTERVAL_SEC:
@@ -888,16 +910,17 @@ func _process(delta: float) -> void:
 func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	if _backdrop_mat == null:
 		return
-	# Ultra-slow shifting biome backdrop: completely stationary below 60m, then glides
-	# glacially through Cloudline -> Orbital Planet Arc -> Lunar Crescent -> Deep Nebula & Ringed Giant.
-	var live_alt := maxf(float(hud.get("altitude", 0.0)), 0.0)
-	var alt_mood := clampf(log(1.0 + live_alt / 25.0) / log(1.0 + 1000000.0 / 25.0), 0.0, 1.0)
+	# Strictly monotonic per-run biome backdrop: advances smoothly ONCE as the run reaches higher
+	# skies and NEVER falls back down during individual bounce descents!
+	var run_env := maxf(float(hud.get("run_best_altitude", 0.0)), maxf(float(hud.get("altitude", 0.0)), 0.0))
+	_biome_envelope_alt = maxf(_biome_envelope_alt, run_env)
+
+	var alt_mood := clampf(log(1.0 + _biome_envelope_alt / 25.0) / log(1.0 + 1000000.0 / 25.0), 0.0, 1.0)
 	var zone_idx := float(int(hud.get("zone_index", 0)))
 	var zone_floor := clampf(zone_idx / 8.0, 0.0, 1.0) * 0.35
 	var target_mood := clampf(maxf(alt_mood, zone_floor), 0.0, 1.0)
 
-	# Starts moving VERY slowly only after 60m, heavily damped (exp(-0.75 * dt)) to prevent headaches!
-	var biome_alt := maxf(live_alt - 60.0, 0.0)
+	var biome_alt := maxf(_biome_envelope_alt - 60.0, 0.0)
 	var target_biome := clampf(log(1.0 + biome_alt / 140.0) / log(1.0 + 10000000.0 / 140.0), 0.0, 1.0)
 
 	if dt <= 0.0:
@@ -905,22 +928,22 @@ func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 		_zone_level_smooth = zone_idx
 		_biome_progress_smooth = target_biome
 	else:
-		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-1.6 * dt))
-		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, 1.0 - exp(-1.2 * dt))
-		# Ultra-slow serene climb shift, gently returning a bit faster as you descend back to ground
-		var biome_rate := 0.65 if target_biome >= _biome_progress_smooth else 1.55
-		_biome_progress_smooth = lerpf(_biome_progress_smooth, target_biome, 1.0 - exp(-biome_rate * dt))
+		var glacial := 1.0 - exp(-0.35 * dt)
+		_zone_mood = lerpf(_zone_mood, target_mood, glacial)
+		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, glacial)
+		_biome_progress_smooth = lerpf(_biome_progress_smooth, target_biome, glacial)
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
 	_backdrop_mat.set_shader_parameter("zone_level", _zone_level_smooth)
 	_backdrop_mat.set_shader_parameter("biome_progress", _biome_progress_smooth)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
 	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
+	_backdrop_mat.set_shader_parameter("reduced_motion", 1.0 if _reduced_motion else 0.0)
 	_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
 	if _audio != null:
 		_audio.set_altitude_mood(_zone_mood)
 
 
-func _refresh_ui(hud: Dictionary = {}) -> void:
+func _refresh_ui(hud: Dictionary = {}, sync_modals_now: bool = true) -> void:
 	if _sim == null:
 		return
 
@@ -932,7 +955,7 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_last_energy_text = energy_text
 		_energy_label.text = energy_text
 
-	_eps_label.text = String(hud.get("eps_formatted", "+0.0/s"))
+	_eps_label.text = String(hud.get("eps_formatted", "0.0/s"))
 	_alt_label.text = "ALT %s" % String(hud.get("altitude_formatted", "0.0m"))
 	_best_label.text = "BEST %s" % String(hud.get("best_altitude_formatted", "0.0m"))
 
@@ -951,7 +974,7 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 	var fold_count := int(hud.get("cosmic_fold_count", 0))
 	var show_shards := shards > 0 or prestige_count > 0 or prisms > 0 or fold_count > 0
 	_shards_label.visible = show_shards
-	_zone_shards_divider.visible = show_shards
+	_zone_shards_divider.visible = false
 	if show_shards:
 		var shard_txt := "★ %s" % String(hud.get("starlight_shards_formatted", "0"))
 		if prisms > 0 or fold_count > 0:
@@ -962,7 +985,9 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 	var streak := int(hud.get("bounce_streak", 0))
 	var show_combo := streak >= 2
 	_combo_label.visible = show_combo
-	_combo_divider.visible = show_combo
+	_combo_divider.visible = show_shards and show_combo
+	if _zone_meta_row != null:
+		_zone_meta_row.visible = show_shards or show_combo
 	if show_combo:
 		var combo_mult := float(hud.get("combo_multiplier", 1.0))
 		_combo_label.text = "STREAK %d • %.2fx" % [streak, combo_mult]
@@ -996,18 +1021,14 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_last_store_notifications = notifications
 		_store_badge.visible = notifications > 0
 		_store_badge_label.text = str(notifications)
-		if notifications > 0:
-			_store_btn_normal.bg_color = Color(0.08, 0.16, 0.26, 0.92)
-			_store_btn_normal.border_color = Color(0.46, 0.86, 0.92, 0.88)
-		else:
-			_store_btn_normal.bg_color = Color(0.10, 0.05, 0.20, 0.86)
-			_store_btn_normal.border_color = Color(0.84, 0.44, 0.72, 0.62)
+		_refresh_store_button_tint()
 
-	if _store_window != null and _store_window.is_open():
-		_sync_store_window(hud)
-	if _settings_window != null and _settings_window.is_open():
-		_settings_window.update_stats(hud)
-		_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
+	if sync_modals_now:
+		if _store_window != null and _store_window.is_open():
+			_sync_store_window(hud)
+		if _settings_window != null and _settings_window.is_open():
+			_settings_window.update_stats(hud)
+			_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
 
 
 func _on_playfield_tapped() -> void:
@@ -1083,6 +1104,10 @@ func _apply_safe_area_insets() -> void:
 	_safe_margin.add_theme_constant_override("margin_right", right)
 	_safe_margin.add_theme_constant_override("margin_top", top)
 	_safe_margin.add_theme_constant_override("margin_bottom", bottom)
+	if _store_window != null:
+		_store_window.apply_safe_insets(top, bottom)
+	if _settings_window != null:
+		_settings_window.apply_safe_insets(top, bottom)
 
 
 func _on_upgrade_requested(upgrade_key: String, bulk_mode: int = 1) -> void:
@@ -1102,10 +1127,21 @@ func _on_bulk_mode_changed(_bulk_mode: int) -> void:
 		_sync_store_window(_sim.get_hud_snapshot())
 
 
+func _on_store_view_changed(_tab_name: String) -> void:
+	if _sim != null and _store_window != null and _store_window.is_open():
+		_sync_store_window(_sim.get_hud_snapshot())
+
+
+func _on_store_filter_changed() -> void:
+	if _sim != null and _store_window != null and _store_window.is_open():
+		_sync_store_window(_sim.get_hud_snapshot())
+
+
 func _on_auto_buyer_toggled(enabled: bool) -> void:
 	if _sim == null:
 		return
 	_sim.set_auto_buyer_enabled(enabled)
+	_refresh_ui()
 	_save_game()
 
 
@@ -1211,7 +1247,8 @@ func _on_supporter_purchase_requested() -> void:
 	var on_done := func(success: bool) -> void:
 		if not success or _sim == null:
 			if _settings_window != null:
-				_settings_window.update_supporter_status(_sim.get_hud_snapshot().get("supporter_pack_owned", false), "Purchase cancelled.")
+				var already_owned := bool(_sim.get_hud_snapshot().get("supporter_pack_owned", false)) if _sim != null else false
+				_settings_window.update_supporter_status(already_owned, "Purchase cancelled.")
 			return
 		_sim.set_supporter_pack_owned(true)
 		_audio.play_prestige_chord()
@@ -1258,6 +1295,7 @@ func _on_prestige_requested() -> void:
 	if earned > 0:
 		_audio.play_prestige_chord()
 		_arena.clear_effects()
+		_biome_envelope_alt = 0.0
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(hud, 0.0)
@@ -1294,6 +1332,7 @@ func _on_cosmic_fold_requested() -> void:
 	if prisms > 0:
 		_audio.play_prestige_chord()
 		_arena.clear_effects()
+		_biome_envelope_alt = 0.0
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(hud, 0.0)
@@ -1318,6 +1357,7 @@ func _on_challenge_start_requested(key: String) -> void:
 	if _sim.start_challenge(key):
 		_audio.play_upgrade()
 		_arena.clear_effects()
+		_biome_envelope_alt = 0.0
 		close_store()
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
@@ -1331,8 +1371,10 @@ func _on_challenge_exit_requested() -> void:
 		return
 	_sim.exit_challenge()
 	_audio.play_tap()
+	_biome_envelope_alt = 0.0
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+	_sync_backdrop_uniforms(hud, 0.0)
 	_refresh_ui(hud)
 	_save_game()
 
@@ -1367,9 +1409,10 @@ func _on_astral_beacon_requested() -> void:
 
 
 func _on_sound_pressed() -> void:
-	var muted := not _audio.is_muted()
-	_audio.set_muted(muted)
-	_sound_button.text = "MUTED" if muted else "SFX ON"
+	_sfx_muted = not _audio.is_muted()
+	_audio.set_muted(_sfx_muted)
+	_sound_button.text = "MUTED" if _sfx_muted else "SFX ON"
+	_save_prefs()
 
 
 func _vibrate(duration_ms: int) -> void:
@@ -1380,10 +1423,55 @@ func _vibrate(duration_ms: int) -> void:
 	Input.vibrate_handheld(duration_ms)
 
 
+func _refresh_store_button_tint() -> void:
+	if _store_btn_normal == null:
+		return
+	var pal := UIStyle.get_palette(_theme_id)
+	var acc_p: Color = pal["accent_primary"]
+	var acc_s: Color = pal["accent_secondary"]
+	if _last_store_notifications > 0:
+		var p_bg: Color = pal["accent_primary_bg"]
+		_store_btn_normal.bg_color = p_bg
+		_store_btn_normal.border_color = Color(acc_p.r, acc_p.g, acc_p.b, 0.88)
+	else:
+		_store_btn_normal.bg_color = pal["panel_bg"]
+		_store_btn_normal.border_color = Color(acc_s.r, acc_s.g, acc_s.b, 0.68)
+
+
+func _apply_theme_palette() -> void:
+	theme = UIStyle.build_app_theme(_theme_id)
+	var pal := UIStyle.get_palette(_theme_id)
+	if _hud_panel_style != null:
+		_hud_panel_style.bg_color = pal["glass_bg"]
+		_hud_panel_style.border_color = pal["border"]
+	if _hud_title_label != null:
+		var sec: Color = pal["accent_secondary"]
+		_hud_title_label.add_theme_color_override("font_color", Color(sec.r, sec.g, sec.b, 0.96))
+	if _zone_fill_style != null:
+		_zone_fill_style.bg_color = pal["accent_primary"]
+	if _store_btn_hover != null and _store_btn_pressed != null:
+		var base_bg: Color = pal["panel_bg"]
+		var acc_p: Color = pal["accent_primary"]
+		var acc_s: Color = pal["accent_secondary"]
+		_store_btn_hover.bg_color = base_bg.lightened(0.08)
+		_store_btn_hover.border_color = Color(acc_p.r, acc_p.g, acc_p.b, 0.92)
+		_store_btn_pressed.bg_color = base_bg.darkened(0.08)
+		_store_btn_pressed.border_color = Color(acc_s.r, acc_s.g, acc_s.b, 0.90)
+	if _store_badge_style != null:
+		_store_badge_style.bg_color = pal["badge_bg"]
+		_store_badge_style.border_color = pal["badge_border"]
+	_refresh_store_button_tint()
+	if _store_window != null:
+		_store_window.apply_theme_palette(_theme_id)
+	if _settings_window != null:
+		_settings_window.apply_theme_palette(_theme_id)
+
+
 func _on_theme_selected(theme_id: int) -> void:
 	_theme_id = clampi(theme_id, 0, 3)
 	if _backdrop_mat != null:
 		_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
+	_apply_theme_palette()
 	_audio.play_tap()
 	_save_prefs()
 
@@ -1415,6 +1503,15 @@ func _on_ambient_toggled(enabled: bool) -> void:
 	_save_prefs()
 
 
+func _on_reduced_motion_toggled(enabled: bool) -> void:
+	_reduced_motion = enabled
+	if _arena != null:
+		_arena.set_reduced_motion(_reduced_motion)
+	if _backdrop_mat != null:
+		_backdrop_mat.set_shader_parameter("reduced_motion", 1.0 if _reduced_motion else 0.0)
+	_save_prefs()
+
+
 func _on_save_export_requested() -> void:
 	if _sim == null or _settings_window == null:
 		return
@@ -1432,15 +1529,21 @@ func _on_save_export_requested() -> void:
 func _on_save_import_requested(code: String) -> void:
 	if _sim == null or _settings_window == null:
 		return
-	if code.is_empty():
+	var clean_code := code.replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")
+	if clean_code.is_empty():
 		_settings_window.set_backup_status("Paste a Base64 save code first.", false)
 		return
-	var decoded := Marshalls.base64_to_utf8(code)
+	var decoded := Marshalls.base64_to_utf8(clean_code)
 	if decoded.is_empty() or not _sim.load_json(decoded):
 		_settings_window.set_backup_status("Invalid save code — current progress kept.", false)
 		return
 	_audio.play_prestige_chord()
 	_arena.clear_effects()
+	_biome_envelope_alt = 0.0
+	var now_ts := int(Time.get_unix_time_from_system())
+	var completed_res: Array = _sim.tick_clock(now_ts)
+	if not completed_res.is_empty():
+		_arena.add_research_completions(completed_res)
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 	_sync_backdrop_uniforms(hud, 0.0)
@@ -1454,8 +1557,10 @@ func _save_prefs() -> void:
 		"theme_id": _theme_id,
 		"synth_id": _synth_id,
 		"sfx_volume": _sfx_volume,
+		"sfx_muted": _sfx_muted,
 		"haptics_enabled": _haptics_enabled,
 		"ambient_enabled": _ambient_enabled,
+		"reduced_motion": _reduced_motion,
 	}
 	var file := FileAccess.open(PREFS_PATH, FileAccess.WRITE)
 	if file != null:
@@ -1473,22 +1578,34 @@ func _load_prefs() -> void:
 				_theme_id = clampi(int(d.get("theme_id", 0)), 0, 3)
 				_synth_id = clampi(int(d.get("synth_id", 0)), 0, 2)
 				_sfx_volume = clampf(float(d.get("sfx_volume", 0.85)), 0.0, 1.0)
+				_sfx_muted = bool(d.get("sfx_muted", false))
 				_haptics_enabled = bool(d.get("haptics_enabled", true))
 				_ambient_enabled = bool(d.get("ambient_enabled", true))
+				_reduced_motion = bool(d.get("reduced_motion", false))
 	_audio.set_instrument(_synth_id)
 	_audio.set_volume_linear(_sfx_volume)
+	_audio.set_muted(_sfx_muted)
 	_audio.set_ambient_enabled(_ambient_enabled)
+	if _sound_button != null:
+		_sound_button.text = "MUTED" if _sfx_muted else "SFX ON"
+	if _arena != null:
+		_arena.set_reduced_motion(_reduced_motion)
 	if _backdrop_mat != null:
 		_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
+		_backdrop_mat.set_shader_parameter("reduced_motion", 1.0 if _reduced_motion else 0.0)
+	_apply_theme_palette()
 	if _settings_window != null:
 		_settings_window.set_active_theme(_theme_id, false)
 		_settings_window.set_active_synth(_synth_id, false)
 		_settings_window.set_volume_linear(_sfx_volume)
 		_settings_window.set_haptics_enabled(_haptics_enabled)
 		_settings_window.set_ambient_enabled(_ambient_enabled)
+		_settings_window.set_reduced_motion(_reduced_motion, false)
 
 
 func _on_reset_pressed() -> void:
+	close_store()
+	close_settings()
 	_reset_overlay.visible = true
 
 
@@ -1500,7 +1617,9 @@ func _on_reset_confirmed() -> void:
 	_reset_overlay.visible = false
 	if _sim != null:
 		_sim.reset_sim()
+		_sim.tick_clock(int(Time.get_unix_time_from_system()))
 		_arena.clear_effects()
+		_biome_envelope_alt = 0.0
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(hud, 0.0)
@@ -1524,6 +1643,7 @@ func _save_game() -> void:
 func _load_game() -> void:
 	if _sim == null:
 		return
+	_biome_envelope_alt = 0.0
 	if not FileAccess.file_exists(SAVE_PATH):
 		return
 	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
@@ -1531,9 +1651,14 @@ func _load_game() -> void:
 		var content := file.get_as_text()
 		_sim.load_or_default_json(content)
 		var now_ts := int(Time.get_unix_time_from_system())
+		var completed_res: Array = _sim.tick_clock(now_ts)
+		if not completed_res.is_empty() and _arena != null:
+			_arena.add_research_completions(completed_res)
 		var report: Dictionary = _sim.claim_offline_earnings(now_ts)
 		var gained := float(report.get("energy_gained", 0.0))
 		var elapsed := int(report.get("elapsed_secs", 0))
+		if gained > 0.0:
+			_save_game()
 		if gained > 0.0 and elapsed > 0 and _offline_overlay != null:
 			var mins := int(elapsed / 60)
 			var hrs := int(mins / 60)
@@ -1548,6 +1673,28 @@ func _load_game() -> void:
 			_offline_overlay.visible = true
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not event.is_action_pressed("ui_cancel"):
+		return
+	if _reset_overlay != null and _reset_overlay.visible:
+		_reset_overlay.visible = false
+		get_viewport().set_input_as_handled()
+	elif _offline_overlay != null and _offline_overlay.visible:
+		_offline_overlay.visible = false
+		get_viewport().set_input_as_handled()
+	elif _victory_overlay != null and _victory_overlay.visible:
+		_victory_overlay.visible = false
+		get_viewport().set_input_as_handled()
+
+
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_save_game()
+	elif what == NOTIFICATION_APPLICATION_RESUMED and _sim != null:
+		var completed_res: Array = _sim.tick_clock(int(Time.get_unix_time_from_system()))
+		if not completed_res.is_empty() and _arena != null:
+			_arena.add_research_completions(completed_res)
+			if _audio != null:
+				_audio.play_prestige_chord()
+			_save_game()
+		_refresh_ui()

@@ -554,16 +554,24 @@ impl UpgradeState {
 
     /// Fraction of peak bounce height retained on each elastic trampoline rebound (`0.55..=0.84`).
     /// Capped at `84%` so trampoline chains settle into clear altitude plateaus rather than runaway pumps.
-    pub fn trampoline_retention(self) -> f64 {
-        if self.trampoline == 0 {
+    pub fn trampoline_retention_for_level(level: u32) -> f64 {
+        if level == 0 {
             return 0.0;
         }
-        let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
+        let exp = (level - 1).min(i32::MAX as u32) as i32;
         (0.84 - 0.29 * 0.85_f64.powi(exp)).min(0.84)
     }
 
+    pub fn trampoline_retention(self) -> f64 {
+        Self::trampoline_retention_for_level(self.trampoline)
+    }
+
+    pub fn trampoline_multiplier_for_level(level: u32) -> f64 {
+        1.0 + 0.20 * (level as f64)
+    }
+
     pub fn trampoline_multiplier(self) -> f64 {
-        1.0 + 0.20 * (self.trampoline as f64)
+        Self::trampoline_multiplier_for_level(self.trampoline)
     }
 
     pub fn tap_launch_speed(self, warp_mult: f64) -> f64 {
@@ -583,13 +591,17 @@ impl UpgradeState {
         (1.0 + 0.65 * self.impact_value as f64) * 1.16_f64.powi(exp)
     }
 
-    pub fn auto_pulse_interval(self, hyper_core_lv: u32) -> f64 {
-        if self.auto_pulse == 0 {
+    pub fn auto_pulse_interval_for_level(level: u32, hyper_core_lv: u32) -> f64 {
+        if level == 0 {
             return 0.0;
         }
-        let exp = (self.auto_pulse - 1).min(i32::MAX as u32) as i32;
+        let exp = (level - 1).min(i32::MAX as u32) as i32;
         let hc_exp = hyper_core_lv.min(i32::MAX as u32) as i32;
         (0.80 / (1.13_f64.powi(exp) * 1.18_f64.powi(hc_exp))).max(0.09)
+    }
+
+    pub fn auto_pulse_interval(self, hyper_core_lv: u32) -> f64 {
+        Self::auto_pulse_interval_for_level(self.auto_pulse, hyper_core_lv)
     }
 
     pub fn rocket_burn_duration(self) -> f64 {

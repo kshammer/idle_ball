@@ -6,6 +6,7 @@ uniform float zone_level : hint_range(0.0, 8.0) = 0.0;
 uniform float biome_progress : hint_range(0.0, 1.0) = 0.0;
 uniform float ground_screens : hint_range(0.0, 20.0) = 0.0;
 uniform float parallax_scroll = 0.0;
+uniform float reduced_motion : hint_range(0.0, 1.0) = 0.0;
 uniform int theme_id = 0;
 
 float hash21(vec2 p) {
@@ -14,7 +15,7 @@ float hash21(vec2 p) {
 	return fract(p.x * p.y);
 }
 
-float star_layer(vec2 uv, float scale, float density, float t) {
+float star_layer(vec2 uv, float scale, float density, float t, float motion_scale) {
 	vec2 gv = fract(uv * scale) - 0.5;
 	vec2 id = floor(uv * scale);
 	float n = hash21(id);
@@ -23,7 +24,7 @@ float star_layer(vec2 uv, float scale, float density, float t) {
 	}
 	vec2 offset = vec2(hash21(id + 13.7), hash21(id + 29.3)) - 0.5;
 	float d = length(gv - offset * 0.65);
-	float twinkle = 0.88 + 0.12 * sin(t * (0.40 + n * 0.65) + n * 6.28318);
+	float twinkle = mix(1.0, 0.88 + 0.12 * sin(t * (0.40 + n * 0.65) + n * 6.28318), motion_scale);
 	float core = 1.0 - smoothstep(0.0, 0.08, d);
 	return core * twinkle * smoothstep(density, 1.0, n);
 }
@@ -31,6 +32,8 @@ float star_layer(vec2 uv, float scale, float density, float t) {
 void fragment() {
 	vec2 uv = UV;
 	float t = TIME * time_scale;
+	float motion_scale = 1.0 - clamp(reduced_motion, 0.0, 1.0);
+	float t_motion = t * motion_scale;
 	float alt = clamp(altitude_norm, 0.0, 1.0);
 	float bp = clamp(biome_progress, 0.0, 1.0);
 
@@ -110,8 +113,8 @@ void fragment() {
 	float nebula_strength = smoothstep(0.45, 0.92, bp);
 	if (nebula_strength > 0.001) {
 		float neb_y = uv.y + bp * 0.10;
-		float wave_a = sin(uv.x * 3.2 + neb_y * 2.4 + t * 0.05) * cos(uv.x * 1.9 - neb_y * 2.1);
-		float wave_b = sin(uv.x * 2.4 - neb_y * 3.2 - t * 0.04) * cos(uv.x * 3.8 + neb_y * 1.5);
+		float wave_a = sin(uv.x * 3.2 + neb_y * 2.4 + t_motion * 0.05) * cos(uv.x * 1.9 - neb_y * 2.1);
+		float wave_b = sin(uv.x * 2.4 - neb_y * 3.2 - t_motion * 0.04) * cos(uv.x * 3.8 + neb_y * 1.5);
 		float neb_aqua = smoothstep(-0.15, 0.85, wave_a) * 0.45 + 0.08;
 		float neb_rose = smoothstep(-0.10, 0.90, wave_b) * 0.45 + 0.08;
 		vec3 neb_col = t_neb_a * neb_aqua * 0.16 + t_neb_b * neb_rose * 0.17;
@@ -123,8 +126,8 @@ void fragment() {
 	float star_boost = 1.0 + deep_t * 0.85;
 	vec2 far_uv = vec2(uv.x, uv.y - bp * 0.12);
 	vec2 near_uv = vec2(uv.x, uv.y - bp * 0.24);
-	float stars_far = star_layer(far_uv, 22.0, 0.92 - deep_t * 0.03, t);
-	float stars_near = star_layer(near_uv, 13.0, 0.945 - deep_t * 0.025, t * 1.05);
+	float stars_far = star_layer(far_uv, 22.0, 0.92 - deep_t * 0.03, t, motion_scale);
+	float stars_near = star_layer(near_uv, 13.0, 0.945 - deep_t * 0.025, t * 1.05, motion_scale);
 	sky += vec3(0.64, 0.86, 0.94) * stars_far * 0.26 * star_boost * star_mask;
 	sky += vec3(0.94, 0.78, 0.92) * stars_near * 0.30 * star_boost * star_mask;
 
@@ -164,7 +167,7 @@ void fragment() {
 	float cloud_vis = smoothstep(0.03, 0.16, bp) * (1.0 - smoothstep(0.32, 0.50, bp));
 	if (cloud_vis > 0.001) {
 		float cloud_drop = smoothstep(0.10, 0.48, bp) * 0.26;
-		float cx = uv.x * 3.2 + t * 0.012;
+		float cx = uv.x * 3.2 + t_motion * 0.012;
 		float hill_a = 0.036 * sin(cx * 2.1) + 0.022 * cos(cx * 3.7 + 1.2);
 		float hill_b = 0.026 * sin(cx * 2.9 - 0.8) + 0.016 * cos(cx * 5.1);
 		float cloud_top_a = 0.60 + cloud_drop + hill_a;
@@ -227,10 +230,10 @@ void fragment() {
 	// Deep Nebula Aurora Ribbon (~100km+ / Zone 5+)
 	float aurora_vis = max(smoothstep(0.62, 0.82, bp), smoothstep(4.4, 5.4, zone_level) * 0.65);
 	if (aurora_vis > 0.001) {
-		float ribbon_y = 0.24 + 0.045 * sin(uv.x * 4.2 + t * 0.07) + 0.02 * cos(uv.x * 7.0 - t * 0.04);
+		float ribbon_y = 0.24 + 0.045 * sin(uv.x * 4.2 + t_motion * 0.07) + 0.02 * cos(uv.x * 7.0 - t_motion * 0.04);
 		float dist_r = abs(uv.y - ribbon_y);
 		float band = exp(-dist_r * dist_r * 160.0);
-		vec3 aurora_col = mix(vec3(0.30, 0.78, 0.86), vec3(0.84, 0.44, 0.78), 0.5 + 0.5 * sin(uv.x * 3.14159 + t * 0.06));
+		vec3 aurora_col = mix(vec3(0.30, 0.78, 0.86), vec3(0.84, 0.44, 0.78), 0.5 + 0.5 * sin(uv.x * 3.14159 + t_motion * 0.06));
 		sky += aurora_col * band * 0.18 * aurora_vis;
 	}
 
@@ -269,7 +272,7 @@ void fragment() {
 		float h_dist = abs(uv.y - horizon_y);
 		float h_core = exp(-h_dist * 260.0);
 		float h_glow = exp(-h_dist * 40.0);
-		vec3 h_col = mix(t_grid_z, t_grid_x, 0.35 + 0.10 * sin(uv.x * 3.14159 + t * 0.06));
+		vec3 h_col = mix(t_grid_z, t_grid_x, 0.35 + 0.10 * sin(uv.x * 3.14159 + t_motion * 0.06));
 		bg += h_col * h_glow * 0.12 * ground_presence;
 		bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.35) * h_core * 0.18 * ground_presence;
 	}

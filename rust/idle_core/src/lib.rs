@@ -272,7 +272,9 @@ impl Simulation {
                     auto_collected_comets.push(ev);
                 }
             }
-        } else if self.total_bounces > 0 || self.orb.altitude > 0.0 || self.upgrades.auto_pulse >= 1
+        } else if self.total_bounces > 0
+            || self.orb.altitude > 0.0
+            || self.effective_auto_pulse_level() >= 1
         {
             self.comet_cooldown_secs -= dt as f64;
             if self.comet_cooldown_secs <= 0.0 {
@@ -281,7 +283,8 @@ impl Simulation {
         }
 
         let mut auto_pulses = Vec::new();
-        if self.upgrades.auto_pulse >= 1 {
+        let eff_auto_pulse = self.effective_auto_pulse_level();
+        if eff_auto_pulse >= 1 {
             self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
             let in_contact = self.trampoline_contact.is_active();
             let is_climbing =
@@ -293,9 +296,10 @@ impl Simulation {
                 && (is_climbing || resting_at_ground)
             {
                 auto_pulses.push(self.fire_pulse(true));
-                self.auto_pulse_cooldown = self
-                    .upgrades
-                    .auto_pulse_interval(self.prestige_upgrades.hyper_core);
+                self.auto_pulse_cooldown = UpgradeState::auto_pulse_interval_for_level(
+                    eff_auto_pulse,
+                    self.prestige_upgrades.hyper_core,
+                );
             }
         }
 
@@ -317,43 +321,26 @@ impl Simulation {
         } else {
             1.0
         };
-        let rockets_allowed = self.active_challenge != Some(ChallengeId::PureElastic);
-        let trampoline_allowed = self.active_challenge != Some(ChallengeId::FreefallSprint);
+        let eff_trampoline = self.effective_trampoline_level();
         let gravity_mult = self
             .active_challenge
             .map_or(1.0, ChallengeId::gravity_multiplier);
         let params = SkyClimbParams {
-            trampoline_level: if trampoline_allowed {
-                self.upgrades.trampoline
-            } else {
-                0
-            },
-            trampoline_retention: self.upgrades.trampoline_retention(),
-            trampoline_multiplier: self.upgrades.trampoline_multiplier(),
+            trampoline_level: eff_trampoline,
+            trampoline_retention: UpgradeState::trampoline_retention_for_level(eff_trampoline),
+            trampoline_multiplier: UpgradeState::trampoline_multiplier_for_level(eff_trampoline),
             impact_base_value: self.upgrades.impact_base_value(),
-            booster_rocket_level: if rockets_allowed {
-                self.upgrades.booster_rocket
-            } else {
-                0
-            },
+            booster_rocket_level: self.effective_booster_rocket_level(),
             rocket_accel: self.upgrades.rocket_accel(warp_mult, self.active_core),
             rocket_burn_duration: self.upgrades.rocket_burn_duration() as f32,
-            stage_two_level: if rockets_allowed {
-                self.upgrades.stage_two_booster
-            } else {
-                0
-            },
+            stage_two_level: self.effective_stage_two_level(),
             stage_two_accel: self
                 .upgrades
                 .stage_two_accel(warp_mult * warp_stage_mult, self.active_core),
             stage_two_burn_duration: self.upgrades.stage_two_burn_duration() as f32,
             kinetic_capacitor_boost: (self.upgrades.kinetic_capacitor_boost() * cap_research_mult)
                 .min(0.85),
-            stage_three_level: if rockets_allowed {
-                self.upgrades.stage_three_warp
-            } else {
-                0
-            },
+            stage_three_level: self.effective_stage_three_level(),
             stage_three_accel: self
                 .upgrades
                 .stage_three_accel(warp_mult * warp_stage_mult, self.active_core),
@@ -473,7 +460,10 @@ impl Simulation {
                 && let Some(cheapest) = UpgradeId::ALL
                     .iter()
                     .copied()
-                    .filter(|&id| self.upgrades.can_afford(id, eff_energy))
+                    .filter(|&id| {
+                        !self.is_upgrade_disabled_by_challenge(id)
+                            && self.upgrades.can_afford(id, eff_energy)
+                    })
                     .min_by(|&a, &b| self.upgrades.cost(a).total_cmp(&self.upgrades.cost(b)))
                 && self.buy_upgrade_bulk(cheapest, BulkMode::One) > 0
             {
@@ -550,10 +540,66 @@ impl Simulation {
         self.active_core
     }
 
+    /// Returns whether run upgrade `id` is disabled by the currently active Cosmic Challenge.
+    pub fn is_upgrade_disabled_by_challenge(&self, id: UpgradeId) -> bool {
+        match self.active_challenge {
+            Some(ChallengeId::FreefallSprint) => id == UpgradeId::Trampoline,
+            Some(ChallengeId::PureElastic) => matches!(
+                id,
+                UpgradeId::BoosterRocket | UpgradeId::StageTwoBooster | UpgradeId::StageThreeWarp
+            ),
+            Some(ChallengeId::SingleCharge) => id == UpgradeId::PulseCharge,
+            _ => false,
+        }
+    }
+
+    /// Effective Trampoline level taking active Cosmic Challenge rules into account.
+    pub fn effective_trampoline_level(&self) -> u32 {
+        match self.active_challenge {
+            Some(ChallengeId::FreefallSprint) => 0,
+            Some(ChallengeId::AfkAscent) => self.upgrades.trampoline.max(1),
+            _ => self.upgrades.trampoline,
+        }
+    }
+
+    /// Effective Auto-Thruster level taking active Cosmic Challenge rules into account.
+    pub fn effective_auto_pulse_level(&self) -> u32 {
+        match self.active_challenge {
+            Some(ChallengeId::AfkAscent) => self.upgrades.auto_pulse.max(1),
+            _ => self.upgrades.auto_pulse,
+        }
+    }
+
+    /// Effective Booster Rocket level taking active Cosmic Challenge rules into account.
+    pub fn effective_booster_rocket_level(&self) -> u32 {
+        if self.active_challenge == Some(ChallengeId::PureElastic) {
+            0
+        } else {
+            self.upgrades.booster_rocket
+        }
+    }
+
+    /// Effective Stage-2 Ignition level taking active Cosmic Challenge rules into account.
+    pub fn effective_stage_two_level(&self) -> u32 {
+        if self.active_challenge == Some(ChallengeId::PureElastic) {
+            0
+        } else {
+            self.upgrades.stage_two_booster
+        }
+    }
+
+    /// Effective Stage-3 Warp Core level taking active Cosmic Challenge rules into account.
+    pub fn effective_stage_three_level(&self) -> u32 {
+        if self.active_challenge == Some(ChallengeId::PureElastic) {
+            0
+        } else {
+            self.upgrades.stage_three_warp
+        }
+    }
+
     /// Returns whether tapping right now will score a Perfect Bounce on the trampoline.
     pub fn trampoline_perfect_window(&self) -> bool {
-        self.upgrades.trampoline >= 1
-            && self.active_challenge != Some(ChallengeId::FreefallSprint)
+        self.effective_trampoline_level() >= 1
             && (self.trampoline_contact.is_active() || self.perfect_grace_remaining > 0.0)
     }
 
@@ -562,8 +608,7 @@ impl Simulation {
         if self.trampoline_contact.is_active() {
             return 0.0;
         }
-        if self.upgrades.trampoline >= 1
-            && self.active_challenge != Some(ChallengeId::FreefallSprint)
+        if self.effective_trampoline_level() >= 1
             && self.orb.altitude > 0.0
             && self.orb.velocity_y < 0.0
         {
@@ -811,8 +856,7 @@ impl Simulation {
             }
         }
 
-        if self.upgrades.booster_rocket >= 1
-            && self.active_challenge != Some(ChallengeId::PureElastic)
+        if self.effective_booster_rocket_level() >= 1
             && self.orb.altitude <= 0.01
             && self.orb.rocket_burn_remaining <= 0.0
         {
@@ -863,6 +907,9 @@ impl Simulation {
 
     /// Attempts to purchase multiple levels of `id` according to `mode`, returning levels purchased.
     pub fn buy_upgrade_bulk(&mut self, id: UpgradeId, mode: BulkMode) -> u32 {
+        if self.is_upgrade_disabled_by_challenge(id) {
+            return 0;
+        }
         let cost_mult = self.upgrade_cost_multiplier();
         let (count, base_cost, can_afford) =
             self.upgrades.bulk_quote(id, self.energy / cost_mult, mode);
@@ -1126,25 +1173,15 @@ impl Simulation {
         self.run_best_altitude = 0.0;
         self.upgrades = UpgradeState::default();
         self.reset_arc_runtime_state();
-        if id == ChallengeId::AfkAscent {
-            // Give Trampoline + Auto-Thruster starter kit so AFK Ascent is immediately playable!
+        if (self.prestige_upgrades.meteor_mastery >= 1 || self.void_relics.astral_headstart >= 1)
+            && id != ChallengeId::FreefallSprint
+        {
             self.upgrades.trampoline = 1;
+        }
+        if self.void_relics.astral_headstart >= 1 {
             self.upgrades.auto_pulse = 1;
-            if self.void_relics.astral_headstart >= 1 {
+            if id != ChallengeId::PureElastic {
                 self.upgrades.booster_rocket = 1;
-            }
-        } else {
-            if (self.prestige_upgrades.meteor_mastery >= 1
-                || self.void_relics.astral_headstart >= 1)
-                && id != ChallengeId::FreefallSprint
-            {
-                self.upgrades.trampoline = 1;
-            }
-            if self.void_relics.astral_headstart >= 1 {
-                self.upgrades.auto_pulse = 1;
-                if id != ChallengeId::PureElastic {
-                    self.upgrades.booster_rocket = 1;
-                }
             }
         }
         let preserved_best = self.orb.best_altitude;
@@ -1254,7 +1291,10 @@ impl Simulation {
                 self.orb.charge = (self.orb.charge + 2.0).min(self.orb.max_charge as f64);
             }
             PrestigeUpgradeId::MeteorMastery => {
-                if old_level == 0 && self.upgrades.trampoline == 0 {
+                if old_level == 0
+                    && self.upgrades.trampoline == 0
+                    && self.active_challenge != Some(ChallengeId::FreefallSprint)
+                {
                     self.upgrades.trampoline = 1;
                     self.trampoline_flex_vel += 12.0;
                 }
@@ -1441,11 +1481,10 @@ impl Simulation {
                         2.0,
                         format!("{:.1}x / 2.0x", self.best_meteor_mult.min(2.0)),
                     ),
-                    MilestoneId::FirstShift => (
-                        self.prestige_count as f64,
-                        1.0,
-                        format!("{} / 1", self.prestige_count.min(1)),
-                    ),
+                    MilestoneId::FirstShift => {
+                        let shifts = self.lifetime_prestiges.max(self.prestige_count);
+                        (shifts as f64, 1.0, format!("{} / 1", shifts.min(1)))
+                    }
                 };
                 let frac = if unlocked {
                     1.0
@@ -1481,8 +1520,9 @@ impl Simulation {
             return OfflineReport::default();
         }
 
-        let has_automation = (self.upgrades.trampoline >= 1 && self.upgrades.auto_pulse >= 1)
-            || self.upgrades.orbital_drones >= 1;
+        let eff_tramp = self.effective_trampoline_level();
+        let eff_auto = self.effective_auto_pulse_level();
+        let has_automation = (eff_tramp >= 1 && eff_auto >= 1) || self.upgrades.orbital_drones >= 1;
         let raw_elapsed = now_unix_secs.saturating_sub(self.last_saved_unix_secs);
         self.last_saved_unix_secs = now_unix_secs;
 
@@ -1498,6 +1538,18 @@ impl Simulation {
             OFFLINE_MAX_SECS
         };
         let capped_secs = raw_elapsed.min(offline_cap);
+        let capped_f = capped_secs as f64;
+        let od_frac = if capped_f > 0.0 {
+            (self.overdrive_remaining_secs.min(capped_f) / capped_f).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let od_mult = 1.0 + (OVERDRIVE_ENERGY_MULT - 1.0) * od_frac;
+        let snap_od_scale = if self.overdrive_remaining_secs > 0.0 {
+            od_mult / OVERDRIVE_ENERGY_MULT
+        } else {
+            1.0
+        };
         let offline_research_mult = if self.has_research(ResearchId::OfflineVault) {
             1.25
         } else {
@@ -1505,7 +1557,7 @@ impl Simulation {
         };
         let supporter_offline_mult = if self.supporter_pack_owned { 2.0 } else { 1.0 };
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
-        let perm_global = self.permanent_global_energy_multiplier();
+        let perm_global = self.permanent_global_energy_multiplier_without_overdrive() * od_mult;
         let base_drone_eps = self
             .upgrades
             .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45, self.active_core)
@@ -1515,12 +1567,12 @@ impl Simulation {
             * perm_global
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier();
-        let auto_baseline_eps = if self.upgrades.trampoline >= 1 && self.upgrades.auto_pulse >= 1 {
+        let auto_baseline_eps = if eff_tramp >= 1 && eff_auto >= 1 {
             let ref_peak = self.run_best_altitude.max(12.0);
             let peak_factor = (ref_peak / 3.5).max(0.35).powf(0.90);
             (self.upgrades.impact_base_value()
                 * peak_factor
-                * self.upgrades.trampoline_multiplier()
+                * UpgradeState::trampoline_multiplier_for_level(eff_tramp)
                 * zone_mult
                 * perm_global
                 * self.prestige_upgrades.starlight_yield_mult()
@@ -1530,7 +1582,7 @@ impl Simulation {
             0.0
         };
 
-        let offline_rate = ((self.last_eps_snapshot * 0.55)
+        let offline_rate = ((self.last_eps_snapshot * 0.55 * snap_od_scale)
             .max(base_drone_eps + auto_baseline_eps))
             * self.active_core.offline_mult()
             * offline_research_mult
@@ -1841,7 +1893,7 @@ impl Simulation {
             lifetime_bounces: self.lifetime_bounces.max(self.total_bounces),
             best_altitude: self.orb.best_altitude,
             run_best_altitude: self.run_best_altitude,
-            trampoline_level: self.upgrades.trampoline,
+            trampoline_level: self.effective_trampoline_level(),
         }
     }
 
@@ -2147,18 +2199,22 @@ impl Simulation {
         research * self.current_cosmic_event.ring_energy_mult()
     }
 
+    fn permanent_global_energy_multiplier_without_overdrive(&self) -> f64 {
+        self.current_cosmic_event.global_energy_mult()
+            * self.void_relics.echo_orb_energy_mult()
+            * self.challenge_energy_multiplier()
+            * self.astral_beacon_multiplier()
+            * self.daily_mastery_multiplier()
+            * self.bounty_mastery_multiplier()
+    }
+
     fn permanent_global_energy_multiplier(&self) -> f64 {
         let od = if self.overdrive_remaining_secs > 0.0 {
             OVERDRIVE_ENERGY_MULT
         } else {
             1.0
         };
-        od * self.current_cosmic_event.global_energy_mult()
-            * self.void_relics.echo_orb_energy_mult()
-            * self.challenge_energy_multiplier()
-            * self.astral_beacon_multiplier()
-            * self.daily_mastery_multiplier()
-            * self.bounty_mastery_multiplier()
+        od * self.permanent_global_energy_multiplier_without_overdrive()
     }
 
     fn global_energy_multiplier(&self) -> f64 {
@@ -2182,7 +2238,7 @@ impl Simulation {
             UpgradeId::KineticCapacitor,
         ];
         for id in unlock_order {
-            if self.upgrades.level(id) == 0 {
+            if !self.is_upgrade_disabled_by_challenge(id) && self.upgrades.level(id) == 0 {
                 return format!(
                     "NEXT CLIFF: {} ({} ⚡)",
                     id.name(),
@@ -2202,7 +2258,9 @@ impl Simulation {
                 self.pending_prestige_shards()
             );
         }
-        if self.upgrades.level(UpgradeId::StageThreeWarp) == 0 {
+        if !self.is_upgrade_disabled_by_challenge(UpgradeId::StageThreeWarp)
+            && self.upgrades.level(UpgradeId::StageThreeWarp) == 0
+        {
             return format!(
                 "NEXT CLIFF: Stage-3 Warp Core ({} ⚡)",
                 format_number(self.upgrades.cost(UpgradeId::StageThreeWarp) * cost_mult)
@@ -2402,7 +2460,10 @@ impl Simulation {
         let eff_energy = self.energy / self.upgrade_cost_multiplier();
         UpgradeId::ALL
             .iter()
-            .filter(|&&id| self.upgrades.can_afford(id, eff_energy))
+            .filter(|&&id| {
+                !self.is_upgrade_disabled_by_challenge(id)
+                    && self.upgrades.can_afford(id, eff_energy)
+            })
             .count() as u32
     }
 
@@ -2433,9 +2494,13 @@ impl Simulation {
                     thrust_mult,
                     warp_stage_mult,
                 );
-                if (cost_mult - 1.0).abs() > 1e-6 {
+                if !v.is_maxed && (cost_mult - 1.0).abs() > 1e-6 {
                     v.cost *= cost_mult;
                     v.cost_formatted = format_number(v.cost);
+                }
+                if self.is_upgrade_disabled_by_challenge(id) {
+                    v.can_afford = false;
+                    v.effect_label = "Disabled in Trial".to_string();
                 }
                 v
             })
@@ -2592,6 +2657,12 @@ impl Simulation {
             .iter()
             .filter_map(|k| ResearchId::from_key(k))
             .collect();
+        let mut seen_active_research = HashSet::new();
+        let active_research: Vec<ActiveResearch> = data
+            .active_research
+            .into_iter()
+            .filter(|a| !completed_research.contains(&a.id) && seen_active_research.insert(a.id))
+            .collect();
         let completed_challenges: HashSet<ChallengeId> = data
             .completed_challenges
             .iter()
@@ -2655,7 +2726,7 @@ impl Simulation {
             unlocked_milestones,
             unlocked_constellations,
             completed_research,
-            active_research: data.active_research,
+            active_research,
             current_cosmic_event: CosmicEventId::SolarWind,
             cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
             overdrive_remaining_secs: data.overdrive_remaining_secs,
@@ -3963,5 +4034,158 @@ mod tests {
         assert_eq!(sim.constellations().len(), 6);
         assert_eq!(sim.affordable_constellation_count(), 2); // Lyra (5) and Cygnus (12)
         assert!(!sim.orb().in_updraft);
+    }
+
+    #[test]
+    fn afk_ascent_does_not_grant_permanent_free_upgrades_on_exit() {
+        let mut sim = Simulation::new();
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.auto_pulse_level(), 0);
+
+        sim.start_challenge(ChallengeId::AfkAscent);
+        // Trial provides effective Lv 1 Trampoline + Auto-Thruster without permanently mutating owned levels
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.auto_pulse_level(), 0);
+        assert_eq!(sim.effective_trampoline_level(), 1);
+        assert_eq!(sim.effective_auto_pulse_level(), 1);
+
+        // Verify auto-pulse fires and orb climbs & rebounds during AFK Ascent
+        let mut saw_auto_pulse = false;
+        let mut saw_trampoline_landing = false;
+        for _ in 0..360 {
+            let out = sim.step(1.0 / 60.0);
+            if !out.auto_pulses.is_empty() {
+                saw_auto_pulse = true;
+            }
+            for l in &out.landings {
+                if l.used_trampoline {
+                    saw_trampoline_landing = true;
+                }
+            }
+        }
+        assert!(saw_auto_pulse, "AFK Ascent must fire effective auto-pulses");
+        assert!(
+            saw_trampoline_landing,
+            "AFK Ascent must rebound on effective trampoline"
+        );
+
+        // Exiting AFK Ascent cleanly restores player to their real owned levels (0)
+        sim.exit_challenge();
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.auto_pulse_level(), 0);
+        assert_eq!(sim.effective_trampoline_level(), 0);
+        assert_eq!(sim.effective_auto_pulse_level(), 0);
+    }
+
+    #[test]
+    fn challenge_disabled_upgrades_cannot_be_bought_or_auto_bought() {
+        // 1. FreefallSprint disables Trampoline + blocks MeteorMastery free trampoline
+        let mut sim = Simulation::new();
+        sim.starlight_shards = 100;
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::AutoBuyer));
+        assert!(sim.auto_buyer_enabled());
+        sim.start_challenge(ChallengeId::FreefallSprint);
+        seed_energy(&mut sim, 1e12);
+        assert!(sim.is_upgrade_disabled_by_challenge(UpgradeId::Trampoline));
+        assert_eq!(
+            sim.buy_upgrade_bulk(UpgradeId::Trampoline, BulkMode::One),
+            0
+        );
+        assert!(!sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::MeteorMastery));
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.effective_trampoline_level(), 0);
+        let tramp_view = sim
+            .upgrades()
+            .into_iter()
+            .find(|u| u.id == UpgradeId::Trampoline)
+            .expect("trampoline view");
+        assert!(!tramp_view.can_afford);
+        assert_eq!(tramp_view.effect_label, "Disabled in Trial");
+        for _ in 0..120 {
+            let out = sim.step(0.1);
+            assert!(
+                !out.auto_bought.contains(&UpgradeId::Trampoline),
+                "Auto-buyer must never buy disabled Trampoline in FreefallSprint"
+            );
+        }
+        assert_eq!(sim.trampoline_level(), 0);
+
+        // 2. PureElastic disables BoosterRocket, StageTwoBooster, StageThreeWarp
+        sim.start_challenge(ChallengeId::PureElastic);
+        seed_energy(&mut sim, 1e15);
+        for rocket_id in [
+            UpgradeId::BoosterRocket,
+            UpgradeId::StageTwoBooster,
+            UpgradeId::StageThreeWarp,
+        ] {
+            assert!(sim.is_upgrade_disabled_by_challenge(rocket_id));
+            assert_eq!(sim.buy_upgrade_bulk(rocket_id, BulkMode::One), 0);
+        }
+        for _ in 0..120 {
+            let out = sim.step(0.1);
+            assert!(!out.auto_bought.contains(&UpgradeId::BoosterRocket));
+            assert!(!out.auto_bought.contains(&UpgradeId::StageTwoBooster));
+            assert!(!out.auto_bought.contains(&UpgradeId::StageThreeWarp));
+        }
+
+        // 3. SingleCharge disables PulseCharge
+        sim.start_challenge(ChallengeId::SingleCharge);
+        seed_energy(&mut sim, 1e12);
+        assert!(sim.is_upgrade_disabled_by_challenge(UpgradeId::PulseCharge));
+        assert_eq!(
+            sim.buy_upgrade_bulk(UpgradeId::PulseCharge, BulkMode::One),
+            0
+        );
+        for _ in 0..120 {
+            let out = sim.step(0.1);
+            assert!(!out.auto_bought.contains(&UpgradeId::PulseCharge));
+        }
+        assert_eq!(sim.upgrades.pulse_charge, 0);
+    }
+
+    #[test]
+    fn offline_overdrive_is_prorated_over_capped_duration() {
+        let mut base = Simulation::new();
+        seed_energy(&mut base, 1_000_000.0);
+        assert!(base.buy_upgrade(UpgradeId::Trampoline));
+        assert!(base.buy_upgrade(UpgradeId::AutoPulse));
+        assert!(base.buy_upgrade(UpgradeId::OrbitalDrones));
+        base.run_best_altitude = 400.0;
+        base.orb.best_altitude = 400.0;
+        base.last_saved_unix_secs = 1_700_000_000;
+        base.last_eps_snapshot = 0.0;
+
+        // 4-hour offline duration (14,400s)
+        let away_secs = 4 * 3600_u64;
+        let t_now = base.last_saved_unix_secs + away_secs;
+
+        // No Overdrive -> 1.0x
+        let mut no_od = base.clone();
+        let rep_none = no_od.claim_offline_earnings(t_now);
+
+        // 1 hour Overdrive during 4h offline -> od_frac = 0.25 -> 1.0 + 0.5 * 0.25 = 1.125x
+        let mut partial_od = base.clone();
+        partial_od.overdrive_remaining_secs = 3600.0;
+        let rep_partial = partial_od.claim_offline_earnings(t_now);
+
+        // Full 4+ hours Overdrive -> od_frac = 1.0 -> 1.50x
+        let mut full_od = base.clone();
+        full_od.overdrive_remaining_secs = 18_000.0;
+        let rep_full = full_od.claim_offline_earnings(t_now);
+
+        assert!(rep_none.energy_gained > 0.0);
+        let ratio_partial = rep_partial.energy_gained / rep_none.energy_gained;
+        let ratio_full = rep_full.energy_gained / rep_none.energy_gained;
+        assert!(
+            (ratio_partial - 1.125).abs() < 1e-4,
+            "expected partial Overdrive ratio 1.125, got {ratio_partial:.6}"
+        );
+        assert!(
+            (ratio_full - OVERDRIVE_ENERGY_MULT).abs() < 1e-4,
+            "expected full Overdrive ratio {OVERDRIVE_ENERGY_MULT}, got {ratio_full:.6}"
+        );
+        assert_eq!(partial_od.overdrive_remaining_secs(), 0.0);
+        assert!((full_od.overdrive_remaining_secs() - 3600.0).abs() < 1e-6);
     }
 }

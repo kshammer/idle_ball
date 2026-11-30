@@ -544,6 +544,28 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 
+	# Verify Dedicated Store Filters (ALL | AFFORDABLE | FLIGHT | ROCKETS | IDLE)
+	store_win.set_upgrade_filter("flight")
+	if not _assert_true(store_win.get_upgrade_filter() == "flight" and store_win.get_visible_card_count() == 4, "Expected FLIGHT filter to show 4 cards, got %d" % store_win.get_visible_card_count()):
+		main.queue_free()
+		return
+	store_win.set_upgrade_filter("rockets")
+	if not _assert_true(store_win.get_upgrade_filter() == "rockets" and store_win.get_visible_card_count() == 3, "Expected ROCKETS filter to show 3 cards, got %d" % store_win.get_visible_card_count()):
+		main.queue_free()
+		return
+	store_win.set_upgrade_filter("idle")
+	if not _assert_true(store_win.get_upgrade_filter() == "idle" and store_win.get_visible_card_count() == 3, "Expected IDLE filter to show 3 cards, got %d" % store_win.get_visible_card_count()):
+		main.queue_free()
+		return
+	store_win.set_upgrade_filter("affordable")
+	if not _assert_true(store_win.get_upgrade_filter() == "affordable" and store_win.get_visible_card_count() >= 0 and store_win.get_visible_card_count() <= 10, "Expected AFFORDABLE filter count in 0..10"):
+		main.queue_free()
+		return
+	store_win.set_upgrade_filter("all")
+	if not _assert_true(store_win.get_upgrade_filter() == "all" and store_win.get_visible_card_count() == 10, "Expected ALL filter to show 10 cards, got %d" % store_win.get_visible_card_count()):
+		main.queue_free()
+		return
+
 	var before_energy := float(main_sim.get_hud_snapshot().get("energy", 0.0))
 	for _tap_i in range(5):
 		main._on_playfield_tapped()
@@ -569,26 +591,64 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 
-	# Now verify smooth tracking camera lifts cleanly during a high rocket climb without ever clipping orb!
-	var rocket_save := '{"version":5,"chamber_mode":"SkyClimb","energy":100000.0,"total_energy":100000.0,"total_bounces":20,"best_altitude":100.0,"run_best_altitude":100.0,"run_total_energy":100000.0,"trampoline":2,"tap_thrust":4,"pulse_charge":2,"impact_value":2,"auto_pulse":1,"booster_rocket":2,"stage_two_booster":0,"orbital_drones":0,"kinetic_capacitor":0,"stage_three_warp":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"auto_buyer":0,"ring_resonance":0,"auto_buyer_enabled":false,"active_core":"Pulse","perfect_bounces_total":0,"total_rings_collected":0,"best_streak":0,"best_meteor_mult":1.0,"unlocked_milestones":[],"last_saved_unix_secs":0,"last_eps_snapshot":0.0}'
+	# Now verify Steady-Window Ground-Anchored Anti-Nausea Camera:
+	# ground stays permanently anchored (_camera_alt_m == 0.0), span expands > 25m on high climb,
+	# orb stays strictly inside playfield, and _view_span_m NEVER shrinks/pumps during descent!
+	var rocket_save := '{"version":5,"chamber_mode":"SkyClimb","energy":100000.0,"total_energy":100000.0,"total_bounces":20,"best_altitude":100.0,"run_best_altitude":100.0,"run_total_energy":100000.0,"trampoline":2,"tap_thrust":4,"pulse_charge":2,"impact_value":2,"auto_pulse":1,"booster_rocket":2,"stage_two_booster":0,"orbital_drones":0,"kinetic_capacitor":0,"stage_three_warp":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"auto_buyer":0,"ring_resonance":0,"auto_buyer_enabled":false,"active_core":"Pulse","perfect_bounces_total":0,"total_rings_collected":0,"best_streak":0,"best_meteor_mult":1.0,"unlocked_milestones":[],"completed_challenges":["afk_ascent"],"last_saved_unix_secs":0,"last_eps_snapshot":0.0}'
 	main_sim.load_json(rocket_save)
+	arena_view.clear_effects()
 	for _tap_i in range(4):
 		main._on_playfield_tapped()
 
-	var saw_camera_track := false
-	for _f in range(45):
-		await process_frame
+	var max_view_span := 0.0
+	var saw_high_span := false
+	var saw_descent_steady := false
+	for _f in range(240):
+		main._process(1.0 / 30.0)
 		var play_rect := arena_view.get_playfield_rect()
 		var orb_y := arena_view.get_orb_screen_y()
 		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield [%f, %f]" % [orb_y, play_rect.position.y, play_rect.end.y]):
 			main.queue_free()
 			return
-		if arena_view.get_camera_altitude() > 2.0:
-			saw_camera_track = true
+		if not _assert_true(is_equal_approx(arena_view.get_camera_altitude(), 0.0), "Expected ground-anchored camera_altitude == 0.0, got %f" % arena_view.get_camera_altitude()):
+			main.queue_free()
+			return
+		var cur_span := arena_view.get_view_span()
+		if cur_span > max_view_span:
+			max_view_span = cur_span
+		if cur_span > 25.0:
+			saw_high_span = true
+		var cur_h: Dictionary = main_sim.get_hud_snapshot()
+		if saw_high_span and float(cur_h.get("velocity_y", 0.0)) < -1.0:
+			if not _assert_true(cur_span >= max_view_span - 0.001, "Expected view_span (%f) NOT to shrink/pump on descent (max was %f)" % [cur_span, max_view_span]):
+				main.queue_free()
+				return
+			saw_descent_steady = true
+			break
+	await process_frame
 
-	if not _assert_true(saw_camera_track, "Expected smooth tracking camera to lift above 2m during rocket climb"):
+	if not _assert_true(saw_high_span, "Expected Steady-Window camera view_span > 25.0m during high rocket climb (got max %f)" % max_view_span):
 		main.queue_free()
 		return
+	if not _assert_true(saw_descent_steady, "Expected to observe steady non-shrinking view_span during descent"):
+		main.queue_free()
+		return
+
+	# Verify completed challenge "DONE ★" button is disabled so clicking cannot wipe the run
+	main._refresh_ui()
+	store_win.set_tab("milestones")
+	var done_ch_btn := store_win.get_challenge_button(0)
+	if not _assert_true(done_ch_btn != null and done_ch_btn.text == "DONE ★" and done_ch_btn.disabled, "Expected completed challenge 'DONE ★' button to be disabled"):
+		main.queue_free()
+		return
+	store_win.set_tab("upgrades")
+
+	# Verify AFFORDABLE filter with 100k energy shows > 0 cards and matches affordable_count
+	store_win.set_upgrade_filter("affordable")
+	if not _assert_true(store_win.get_visible_card_count() > 0, "Expected AFFORDABLE filter to show > 0 cards with 100k Energy"):
+		main.queue_free()
+		return
+	store_win.set_upgrade_filter("all")
 
 	after_hud = main_sim.get_hud_snapshot()
 
@@ -645,6 +705,16 @@ func _run_tests() -> void:
 		return
 	main._on_ambient_toggled(true)
 	audio_node.set_altitude_mood(0.5)
+
+	# Verify Reduced Motion toggle in SettingsWindow wires cleanly to ArenaView
+	settings_win.set_reduced_motion(true, true)
+	if not _assert_true(settings_win.is_reduced_motion() and arena_view.is_reduced_motion(), "Expected Reduced Motion ON in SettingsWindow and ArenaView"):
+		main.queue_free()
+		return
+	settings_win.set_reduced_motion(false, true)
+	if not _assert_true(not settings_win.is_reduced_motion() and not arena_view.is_reduced_motion(), "Expected Reduced Motion OFF in SettingsWindow and ArenaView"):
+		main.queue_free()
+		return
 
 	# Smoke Check 4 (M11): App Store vector icon asset present
 	if not _assert_true(FileAccess.file_exists("res://icon.svg"), "Expected res://icon.svg app icon asset to exist"):
