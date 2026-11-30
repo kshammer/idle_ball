@@ -8,7 +8,8 @@ pub mod save;
 pub use economy::{BASE_MAX_CHARGE, UpgradeId, UpgradeView};
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
-    ChamberMode, GRAVITY, LandingEvent, OrbState, PeakEvent, PulseEvent, StepOutput,
+    ChamberMode, FALL_GRAVITY_ALTITUDE_SCALE, GRAVITY, LandingEvent, OrbState, PeakEvent,
+    PulseEvent, StepOutput, effective_gravity,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
@@ -715,5 +716,40 @@ mod tests {
         assert_eq!(to_reset.auto_pulse_level(), 0);
         assert_eq!(to_reset.orb().best_altitude, 0.0);
         assert_eq!(to_reset.orb().charge, BASE_MAX_CHARGE as f64);
+    }
+
+    #[test]
+    fn fall_gravity_scales_with_altitude_for_snappy_high_drops() {
+        // Rising uses base gravity; falling increases strictly with altitude.
+        assert!((effective_gravity(100.0, 10.0) - GRAVITY).abs() < 1e-9);
+        assert!(effective_gravity(10.0, 0.0) > GRAVITY);
+        assert!(effective_gravity(100.0, -5.0) > effective_gravity(10.0, -5.0));
+
+        // Dropping from 200m and 2000m both complete well under 2.0s (bounded descent).
+        for start_alt in [200.0_f64, 2_000.0_f64] {
+            let mut sim = Simulation::new();
+            sim.orb.altitude = start_alt;
+            sim.orb.current_peak = start_alt;
+            sim.orb.velocity_y = 0.0;
+
+            let mut elapsed = 0.0_f64;
+            let mut landed = false;
+            while elapsed < 2.0 {
+                let out = sim.step(1.0 / 60.0);
+                elapsed += 1.0 / 60.0;
+                if !out.landings.is_empty() {
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(
+                landed,
+                "expected drop from {start_alt}m to land within 2.0s (took > {elapsed:.2}s)"
+            );
+            assert!(
+                elapsed < 1.6,
+                "expected snappy bounded drop from {start_alt}m, took {elapsed:.2}s"
+            );
+        }
     }
 }

@@ -4,8 +4,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::economy::BASE_MAX_CHARGE;
 
-/// Downward gravitational acceleration in meters per second squared.
+/// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 28.0;
+/// Altitude multiplier applied to downward gravity while falling (`GRAVITY * (1 + scale * altitude)`).
+pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.045;
+
+/// Returns effective downward gravitational acceleration (`m/s^2`).
+///
+/// Rising arcs use base `GRAVITY` for crisp climbing; falling arcs scale up with
+/// altitude so higher climbs drop faster with snappy, bounded descent times.
+pub fn effective_gravity(altitude: f64, velocity_y: f64) -> f64 {
+    if velocity_y <= 0.0 && altitude > 0.0 {
+        GRAVITY * (1.0 + FALL_GRAVITY_ALTITUDE_SCALE * altitude)
+    } else {
+        GRAVITY
+    }
+}
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
 const SPRING_STIFFNESS: f32 = 140.0;
@@ -124,8 +138,12 @@ pub(crate) fn step_sky_climb(
             }
 
             let prev_vy = orb.velocity_y;
-            orb.velocity_y -= GRAVITY * sub_dt;
-            orb.altitude += 0.5 * (prev_vy + orb.velocity_y) * sub_dt;
+            let g0 = effective_gravity(orb.altitude, prev_vy);
+            let next_alt = orb.altitude + prev_vy * sub_dt - 0.5 * g0 * sub_dt * sub_dt;
+            let est_vy = prev_vy - g0 * sub_dt;
+            let g1 = effective_gravity(next_alt.max(0.0), est_vy);
+            orb.velocity_y = prev_vy - 0.5 * (g0 + g1) * sub_dt;
+            orb.altitude = next_alt;
             orb.current_peak = orb.current_peak.max(orb.altitude);
 
             if prev_vy > 0.0
@@ -164,9 +182,10 @@ pub(crate) fn step_sky_climb(
 
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
+                    let peak_equiv_speed = (2.0 * GRAVITY * peak).sqrt();
                     orb.velocity_y = params
                         .trampoline_base_launch_speed
-                        .max(impact_speed * params.trampoline_retention);
+                        .max(peak_equiv_speed * params.trampoline_retention);
                     let norm_imp = (impact_speed / 25.0).clamp(0.4, 2.2) as f32;
                     *trampoline_flex_vel += 5.5 + norm_imp * 3.0;
                 } else {
