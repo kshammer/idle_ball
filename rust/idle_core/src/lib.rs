@@ -12,7 +12,8 @@ pub use economy::{
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
     ChamberMode, FALL_GRAVITY_ALTITUDE_SCALE, GRAVITY, LandingEvent, OrbState, PeakEvent,
-    PulseEvent, StepOutput, ZoneUnlockEvent, effective_gravity,
+    PulseEvent, RISE_GRAVITY_ALTITUDE_SCALE, StepOutput, ZoneUnlockEvent, effective_gravity,
+    launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
@@ -660,7 +661,7 @@ mod tests {
         assert_eq!(p1.charge_remaining, 3.0);
         assert!((p1.energy_gained - 0.25).abs() < 1e-9);
         let vy1 = sim.orb().velocity_y;
-        assert!((vy1 - 14.5).abs() < 1e-9);
+        assert!((vy1 - 16.0).abs() < 1e-9);
 
         let p2 = sim.tap();
         assert!(p2.succeeded);
@@ -747,7 +748,7 @@ mod tests {
 
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert_eq!(sim.trampoline_level(), 1);
-        assert!((sim.orb().velocity_y - 30.0).abs() < 1e-9);
+        assert!((sim.orb().velocity_y - 32.0).abs() < 1e-9);
 
         let tramp_v1 = sim
             .upgrades()
@@ -755,7 +756,11 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(!tramp_v1.is_unlock);
-        assert_eq!(tramp_v1.effect_label, "Idle 16.1m • 86% keep");
+        let expected_v1_h = peak_altitude_for_launch_speed(32.0);
+        assert_eq!(
+            tramp_v1.effect_label,
+            format!("Idle {} • 86% keep", format_altitude(expected_v1_h))
+        );
 
         // Step until first landing to verify catch phase -> catapult transition.
         let mut landed = false;
@@ -825,8 +830,8 @@ mod tests {
         assert!(saw_negative_flex);
         assert!(sim.energy_per_sec() > 0.0);
 
-        // Idle baseline height for Lv 1: 30^2 / (2 * 28) = 16.07m.
-        let idle_h = (30.0_f64 * 30.0) / (2.0 * GRAVITY);
+        // Idle baseline height for Lv 1 launch speed 32 m/s under rising gravity.
+        let idle_h = peak_altitude_for_launch_speed(32.0);
 
         // Active 4-tap climb carries retained momentum into subsequent bounces.
         for _ in 0..4 {
@@ -840,7 +845,7 @@ mod tests {
             }
         }
         assert!(post_climb_peaks.len() >= 6);
-        assert!(post_climb_peaks[0] > 40.0);
+        assert!(post_climb_peaks[0] > idle_h + 15.0);
         assert!(post_climb_peaks[1] > idle_h + 6.0);
         let last_peak = *post_climb_peaks.last().unwrap();
         assert!(
@@ -920,7 +925,10 @@ mod tests {
         for _ in 0..600 {
             let out = sim.step(1.0 / 60.0);
             unlocks.extend(out.zone_unlocks);
-            landings.extend(out.landings);
+            let zone_mult_at_landing = sim.sky_zone().multiplier;
+            for l in out.landings {
+                landings.push((l, zone_mult_at_landing));
+            }
         }
 
         assert!(
@@ -939,10 +947,10 @@ mod tests {
         assert!(sim.sky_zone().multiplier >= 2.5);
 
         // Verify zone multiplier applies to subsequent landings compared to zone 0 baseline.
-        let last_landing = landings.last().expect("expected landings");
+        let (last_landing, zone_mult_at_landing) = landings.last().expect("expected landings");
         let peak_factor = (last_landing.peak_altitude / 2.5).max(0.4).powf(1.32);
         let expected =
-            1.0 * peak_factor * 1.35 * sim.sky_zone().multiplier * last_landing.meteor_multiplier;
+            1.0 * peak_factor * 1.35 * zone_mult_at_landing * last_landing.meteor_multiplier;
         assert!(
             (last_landing.energy_gained - expected).abs() < 1e-6,
             "expected zone-multiplied payout {expected}, got {}",
@@ -1021,12 +1029,12 @@ mod tests {
         // Give extra shards to test WarpThrust and MeteorMastery.
         sim.starlight_shards = 100;
         assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::WarpThrust));
-        // Tap thrust should now be doubled (2 * 14.5 = 29.0).
+        // Tap thrust should now be doubled (2 * 16.0 = 32.0).
         let tap = sim.tap();
         assert!(tap.succeeded);
         assert!(
-            (sim.orb().velocity_y - 29.0).abs() < 1e-9,
-            "expected doubled tap thrust 29.0, got {}",
+            (sim.orb().velocity_y - 32.0).abs() < 1e-9,
+            "expected doubled tap thrust 32.0, got {}",
             sim.orb().velocity_y
         );
 
@@ -1216,34 +1224,52 @@ mod tests {
 
     #[test]
     fn fall_gravity_scales_with_altitude_for_snappy_high_drops() {
-        assert!((effective_gravity(100.0, 10.0) - GRAVITY).abs() < 1e-9);
+        // Both rising and falling gravity scale with altitude, with falling stronger than rising.
+        assert!(effective_gravity(100.0, 10.0) > GRAVITY);
+        assert!(effective_gravity(100.0, -10.0) > effective_gravity(100.0, 10.0));
         assert!(effective_gravity(10.0, 0.0) > GRAVITY);
         assert!(effective_gravity(100.0, -5.0) > effective_gravity(10.0, -5.0));
 
-        for start_alt in [200.0_f64, 2_000.0_f64] {
-            let mut sim = Simulation::new();
-            sim.orb.altitude = start_alt;
-            sim.orb.current_peak = start_alt;
-            sim.orb.velocity_y = 0.0;
+        // Verify analytical peak <-> launch speed inverse.
+        for target_peak in [15.0_f64, 250.0_f64, 5_000.0_f64] {
+            let v = launch_speed_for_peak_altitude(target_peak);
+            let h = peak_altitude_for_launch_speed(v);
+            assert!((h - target_peak).abs() < 1e-6);
+        }
 
-            let mut elapsed = 0.0_f64;
+        // Verify high-altitude bounce (rise + drop) stays snappy (< 3.6s total even at 2,000m!).
+        for target_peak in [200.0_f64, 2_000.0_f64] {
+            let mut sim = Simulation::new();
+            sim.orb.velocity_y = launch_speed_for_peak_altitude(target_peak);
+
+            let mut rise_time = 0.0_f64;
+            let mut total_time = 0.0_f64;
+            let mut peaked = false;
             let mut landed = false;
-            while elapsed < 2.0 {
+            while total_time < 4.0 {
                 let out = sim.step(1.0 / 60.0);
-                elapsed += 1.0 / 60.0;
+                total_time += 1.0 / 60.0;
+                if !peaked && !out.peaks.is_empty() {
+                    peaked = true;
+                    rise_time = total_time;
+                }
                 if !out.landings.is_empty() {
                     landed = true;
                     break;
                 }
             }
+            assert!(peaked, "expected peak at {target_peak}m");
+            assert!(landed, "expected landing from {target_peak}m within 4.0s");
+            let fall_time = total_time - rise_time;
             assert!(
-                landed,
-                "expected drop from {start_alt}m to land within 2.0s (took > {elapsed:.2}s)"
+                rise_time < 2.2,
+                "expected snappy rise to {target_peak}m, took {rise_time:.2}s"
             );
             assert!(
-                elapsed < 1.6,
-                "expected snappy bounded drop from {start_alt}m, took {elapsed:.2}s"
+                fall_time < 1.5,
+                "expected snappy fall from {target_peak}m, took {fall_time:.2}s"
             );
+            assert!(fall_time < rise_time, "fall should feel faster than rise");
         }
     }
 }

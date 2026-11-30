@@ -391,11 +391,17 @@ func _draw() -> void:
 
 	# 3. Floor / Flexing Vapor Trampoline at altitude = 0.0
 	var ground_y := _alt_to_y(rect, 0.0)
+	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var sx := clampf(_squash_x, 0.66, 1.48)
+	var sy := 1.0 / sx
+	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
+	var orb_bottom_y := orb_center.y + orb_r * sy
+
 	if ground_y < rect.end.y + 80.0 and ground_y > rect.position.y - 60.0:
 		if _trampoline_level == 0:
 			_draw_floor_bar(rect, ground_y)
 		else:
-			_draw_vapor_trampoline(rect, ground_y)
+			_draw_vapor_trampoline(rect, ground_y, orb_bottom_y)
 
 	# 4. Landing double neon ripples at altitude = 0.0
 	_draw_landing_ripples(rect, cx, min_dim)
@@ -407,11 +413,6 @@ func _draw() -> void:
 	_draw_orb_trail(rect, cx, orb_r)
 
 	# 7. Hero Vaporwave Orb with elastic trampoline contact, squash-and-stretch, thrusters, & meteor slipstream
-	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
-	var sx := clampf(_squash_x, 0.66, 1.48)
-	var sy := 1.0 / sx
-	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
-
 	if _meteor_intensity > 0.05:
 		_draw_meteor_slipstream(orb_center, orb_r, sy)
 
@@ -534,7 +535,7 @@ func _draw_floor_bar(rect: Rect2, ground_y: float) -> void:
 		draw_circle(cap, 2.8, Color(0.92, 0.97, 0.99, 0.88))
 
 
-func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
+func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -> void:
 	var left_x := rect.position.x + rect.size.x * 0.14
 	var right_x := rect.position.x + rect.size.x * 0.86
 	var post_h := maxf(108.0, rect.size.y * 0.074)
@@ -544,7 +545,9 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
 	var right_base := Vector2(right_x, ground_y + post_h)
 	var impact := _floor_impact_glow
 
-	var sag_px := clampf(_trampoline_flex, -0.55, 1.50) * TRAMPOLINE_SAG_PX
+	# Prevent upward recoil bulge from ever poking above the bottom of the orb at high zoom scales
+	var raw_sag_px := clampf(_trampoline_flex, -0.55, 1.50) * TRAMPOLINE_SAG_PX
+	var sag_px := maxf(raw_sag_px, orb_bottom_y - ground_y) if raw_sag_px < 0.0 else raw_sag_px
 	var ctrl := Vector2((left_x + right_x) * 0.5, ground_y + sag_px * 2.0)
 
 	var curve_pts := PackedVector2Array()

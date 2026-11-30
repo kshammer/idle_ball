@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{format_altitude, format_number};
-use crate::physics::GRAVITY;
+use crate::physics::peak_altitude_for_launch_speed;
 
 /// Initial per-bounce Charge capacity before `PulseCharge` and `HyperCore` upgrades.
 pub const BASE_MAX_CHARGE: u32 = 4;
@@ -295,7 +295,7 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
-        30.0 * 1.28_f64.powi(exp) * warp_mult
+        32.0 * 1.32_f64.powi(exp) * warp_mult
     }
 
     pub fn trampoline_retention(self) -> f64 {
@@ -311,7 +311,7 @@ impl UpgradeState {
 
     pub fn tap_launch_speed(self, warp_mult: f64) -> f64 {
         let exp = self.tap_thrust.min(i32::MAX as u32) as i32;
-        14.5 * 1.18_f64.powi(exp) * warp_mult
+        16.0 * 1.24_f64.powi(exp) * warp_mult
     }
 
     pub fn max_charge(self, hyper_core_lv: u32) -> u32 {
@@ -346,7 +346,7 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.booster_rocket - 1).min(i32::MAX as u32) as i32;
-        42.0 * 1.42_f64.powi(exp) * warp_mult
+        68.0 * 1.52_f64.powi(exp) * warp_mult
     }
 
     pub fn view(self, id: UpgradeId, energy: f64, prestige: PrestigeUpgradeState) -> UpgradeView {
@@ -371,14 +371,14 @@ impl UpgradeState {
                     "Unlock Auto-Bounce".to_string()
                 } else {
                     let idle_v = self.trampoline_base_launch_speed(warp_mult);
-                    let idle_h = (idle_v * idle_v) / (2.0 * GRAVITY);
+                    let idle_h = peak_altitude_for_launch_speed(idle_v);
                     let ret_pct = (self.trampoline_retention() * 100.0).round() as u32;
                     format!("Idle {} • {ret_pct}% keep", format_altitude(idle_h))
                 }
             }
             UpgradeId::TapThrust => {
                 let v = self.tap_launch_speed(warp_mult);
-                let single_boost_height = (v * v) / (2.0 * GRAVITY);
+                let single_boost_height = peak_altitude_for_launch_speed(v);
                 format!("+{} / pulse", format_altitude(single_boost_height))
             }
             UpgradeId::PulseCharge => {

@@ -9,19 +9,48 @@ use crate::economy::{BASE_MAX_CHARGE, next_sky_zone, sky_zone_for_altitude};
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 28.0;
+/// Altitude multiplier applied to downward gravity while rising (`GRAVITY * (1 + scale * altitude)`).
+/// Keeps high-altitude climbs snappy and bounded (~1.9s asymptotic max rise time) instead of
+/// crawling upward for minutes at kilometer+ altitudes.
+pub const RISE_GRAVITY_ALTITUDE_SCALE: f64 = 0.024;
 /// Altitude multiplier applied to downward gravity while falling (`GRAVITY * (1 + scale * altitude)`).
-pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.045;
+/// Stronger than `RISE_GRAVITY_ALTITUDE_SCALE` so descents always feel faster and punchier (~1.27s max).
+pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.055;
 
 /// Returns effective downward gravitational acceleration (`m/s^2`).
 ///
-/// Rising arcs use base `GRAVITY` for crisp climbing; falling arcs scale up with
-/// altitude so higher climbs drop faster with snappy, bounded descent times.
+/// Both rising and falling gravity scale smoothly with altitude so bounces remain snappy
+/// and bounded at every scale (meters to millions of kilometers), while falling gravity
+/// pulls harder than rising gravity for punchy high-altitude drops.
 pub fn effective_gravity(altitude: f64, velocity_y: f64) -> f64 {
-    if velocity_y <= 0.0 && altitude > 0.0 {
-        GRAVITY * (1.0 + FALL_GRAVITY_ALTITUDE_SCALE * altitude)
-    } else {
-        GRAVITY
+    if altitude <= 0.0 {
+        return GRAVITY;
     }
+    let scale = if velocity_y <= 0.0 {
+        FALL_GRAVITY_ALTITUDE_SCALE
+    } else {
+        RISE_GRAVITY_ALTITUDE_SCALE
+    };
+    GRAVITY * (1.0 + scale * altitude)
+}
+
+/// Exact peak altitude (meters) reached from ground launch speed `v` under rising gravity.
+pub fn peak_altitude_for_launch_speed(launch_speed: f64) -> f64 {
+    if !launch_speed.is_finite() || launch_speed <= 0.0 {
+        return 0.0;
+    }
+    let k = RISE_GRAVITY_ALTITUDE_SCALE;
+    let linear_h = (launch_speed * launch_speed) / (2.0 * GRAVITY);
+    ((1.0 + 2.0 * k * linear_h).sqrt() - 1.0) / k
+}
+
+/// Exact ground launch speed (`m/s`) required to reach `peak_altitude` under rising gravity.
+pub fn launch_speed_for_peak_altitude(peak_altitude: f64) -> f64 {
+    if !peak_altitude.is_finite() || peak_altitude <= 0.0 {
+        return 0.0;
+    }
+    let k = RISE_GRAVITY_ALTITUDE_SCALE;
+    (2.0 * GRAVITY * (peak_altitude + 0.5 * k * peak_altitude * peak_altitude)).sqrt()
 }
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
@@ -328,7 +357,7 @@ pub(crate) fn step_sky_climb(
 
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
-                    let peak_equiv_speed = (2.0 * GRAVITY * peak).sqrt();
+                    let peak_equiv_speed = launch_speed_for_peak_altitude(peak);
                     let catapult_bonus = 1.0 + 0.20 * (*peak_meteor_intensity as f64);
                     let effective_retention = (params.trampoline_retention
                         * (1.0 + 0.08 * (*peak_meteor_intensity as f64)))
