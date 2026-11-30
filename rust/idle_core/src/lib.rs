@@ -1148,14 +1148,16 @@ mod tests {
         assert!(effective_gravity(100.0, -5.0) > effective_gravity(10.0, -5.0));
 
         // Verify analytical peak <-> launch speed inverse.
-        for target_peak in [15.0_f64, 250.0_f64, 5_000.0_f64] {
+        for target_peak in [4.0_f64, 25.0_f64, 250.0_f64, 5_000.0_f64] {
             let v = launch_speed_for_peak_altitude(target_peak);
             let h = peak_altitude_for_launch_speed(v);
             assert!((h - target_peak).abs() < 1e-6);
         }
 
-        // Verify high-altitude bounce (rise + drop) stays snappy (< 3.6s total even at 2,000m!).
-        for target_peak in [200.0_f64, 2_000.0_f64] {
+        // Verify air time genuinely scales UP with bounce height (higher = longer hang time),
+        // while falling still feels faster than rising and stays brisk at km+ altitudes.
+        let mut total_times = Vec::new();
+        for target_peak in [10.0_f64, 200.0_f64, 2_000.0_f64] {
             let mut sim = Simulation::new();
             sim.orb.velocity_y = launch_speed_for_peak_altitude(target_peak);
 
@@ -1163,7 +1165,7 @@ mod tests {
             let mut total_time = 0.0_f64;
             let mut peaked = false;
             let mut landed = false;
-            while total_time < 4.0 {
+            while total_time < 12.0 {
                 let out = sim.step(1.0 / 60.0);
                 total_time += 1.0 / 60.0;
                 if !peaked && !out.peaks.is_empty() {
@@ -1176,18 +1178,28 @@ mod tests {
                 }
             }
             assert!(peaked, "expected peak at {target_peak}m");
-            assert!(landed, "expected landing from {target_peak}m within 4.0s");
+            assert!(landed, "expected landing from {target_peak}m within 12.0s");
             let fall_time = total_time - rise_time;
-            assert!(
-                rise_time < 2.2,
-                "expected snappy rise to {target_peak}m, took {rise_time:.2}s"
-            );
-            assert!(
-                fall_time < 1.5,
-                "expected snappy fall from {target_peak}m, took {fall_time:.2}s"
-            );
             assert!(fall_time < rise_time, "fall should feel faster than rise");
+            total_times.push(total_time);
         }
+        assert!(
+            total_times[1] > total_times[0] * 1.4,
+            "expected 200m air time ({:.2}s) significantly longer than 10m ({:.2}s)",
+            total_times[1],
+            total_times[0]
+        );
+        assert!(
+            total_times[2] > total_times[1] * 1.25,
+            "expected 2000m air time ({:.2}s) longer than 200m ({:.2}s)",
+            total_times[2],
+            total_times[1]
+        );
+        assert!(
+            total_times[2] < 8.5,
+            "expected 2000m bounce still brisk (<8.5s), took {:.2}s",
+            total_times[2]
+        );
     }
 
     #[test]

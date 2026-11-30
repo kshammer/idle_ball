@@ -151,23 +151,13 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		var prev_cam := _camera_alt_m
-
-		# Rock-solid monotonic zoom per run: scales up smoothly as run_best rises and NEVER shrinks
-		# mid-bounce during descent, so ruler scale ticks stay completely steady.
-		var target_span := maxf(INITIAL_VIEW_SPAN_M, _run_best_altitude * 0.72)
-		_view_span_m = lerpf(_view_span_m, target_span, 1.0 - exp(-2.0 * dt))
-
-		# Smooth exponential camera chase with safe screen-band clamp so orb never leaves viewport
-		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.50)
-		_camera_alt_m = lerpf(_camera_alt_m, target_cam, 1.0 - exp(-12.0 * dt))
-		var min_cam := maxf(0.0, _altitude - _view_span_m * 0.78)
-		var max_cam := maxf(0.0, _altitude - _view_span_m * 0.14)
-		_camera_alt_m = clampf(_camera_alt_m, min_cam, max_cam)
-
-		# Screen-normalized parallax delta: always proportional to foreground screen speed at ANY altitude
-		var d_screen := (_camera_alt_m - prev_cam) / maxf(_view_span_m, 1.0)
-		_parallax_scroll += d_screen
+		# Stationary ground-anchored frame (zero up/down camera bobbing -> zero motion sickness!):
+		# Trampoline stays rock-solid at 0m on the bottom while the frame smoothly expands to fit
+		# your highest altitude cleanly from 0m to the top of the playfield.
+		var target_span := maxf(INITIAL_VIEW_SPAN_M, maxf(_run_best_altitude, _altitude) * 1.15)
+		_view_span_m = lerpf(_view_span_m, target_span, 1.0 - exp(-2.2 * dt))
+		_camera_alt_m = 0.0
+		_parallax_scroll = 0.0
 
 		if _has_tapped and _hint_alpha > 0.0:
 			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.0)

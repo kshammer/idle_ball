@@ -30,6 +30,7 @@ var _reset_overlay: Control
 var _autosave_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
+var _zone_mood: float = 0.0
 
 
 func _ready() -> void:
@@ -42,8 +43,11 @@ func _ready() -> void:
 	_load_game()
 	_refresh_ui()
 	if _sim != null:
-		_arena.update_state(_sim.get_hud_snapshot(), 0.0)
-	_sync_backdrop_uniforms()
+		var init_hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(init_hud, 0.0)
+		_sync_backdrop_uniforms(init_hud, 0.0)
+	else:
+		_sync_backdrop_uniforms({}, 0.0)
 
 
 func get_sim() -> Node:
@@ -516,7 +520,7 @@ func _process(delta: float) -> void:
 
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt)
-	_sync_backdrop_uniforms()
+	_sync_backdrop_uniforms(hud, dt)
 	_refresh_ui(hud)
 
 	_autosave_timer += dt
@@ -525,16 +529,20 @@ func _process(delta: float) -> void:
 		_save_game()
 
 
-func _sync_backdrop_uniforms() -> void:
-	if _backdrop_mat == null or _arena == null:
+func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
+	if _backdrop_mat == null:
 		return
-	var cam_alt := _arena.get_camera_altitude()
-	var cam_screens := _arena.get_camera_screen_offset()
-	var parallax := _arena.get_parallax_scroll()
-	var alt_norm := clampf(log(1.0 + cam_alt / 25.0) / 5.5, 0.0, 1.0)
-	_backdrop_mat.set_shader_parameter("altitude_norm", alt_norm)
-	_backdrop_mat.set_shader_parameter("ground_screens", cam_screens)
-	_backdrop_mat.set_shader_parameter("parallax_scroll", parallax)
+	# Completely stationary backdrop (zero bobbing, zero scrolling) — only gently deepens its
+	# twilight palette when you unlock a higher Sky Zone!
+	var zone_idx := int(hud.get("zone_index", 0))
+	var target_mood := clampf(float(zone_idx) / 8.0, 0.0, 1.0)
+	if dt <= 0.0:
+		_zone_mood = target_mood
+	else:
+		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-1.2 * dt))
+	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
+	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
+	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -616,7 +624,7 @@ func _on_prestige_requested() -> void:
 		_arena.clear_effects()
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0)
-		_sync_backdrop_uniforms()
+		_sync_backdrop_uniforms(hud, 0.0)
 		_refresh_ui(hud)
 		_save_game()
 
@@ -653,7 +661,7 @@ func _on_reset_confirmed() -> void:
 		_arena.clear_effects()
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0)
-		_sync_backdrop_uniforms()
+		_sync_backdrop_uniforms(hud, 0.0)
 		_refresh_ui(hud)
 		_save_game()
 

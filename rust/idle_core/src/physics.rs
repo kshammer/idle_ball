@@ -6,19 +6,20 @@ use serde::{Deserialize, Serialize};
 use crate::economy::{BASE_MAX_CHARGE, next_sky_zone, sky_zone_for_altitude};
 
 /// Base downward gravitational acceleration in meters per second squared.
-pub const GRAVITY: f64 = 44.0;
-/// Altitude multiplier applied to downward gravity while rising (`GRAVITY * (1 + scale * altitude)`).
-/// Keeps high-altitude climbs explosive and bounded (~1.15s asymptotic max rise time) at every scale.
-pub const RISE_GRAVITY_ALTITUDE_SCALE: f64 = 0.042;
-/// Altitude multiplier applied to downward gravity while falling (`GRAVITY * (1 + scale * altitude)`).
-/// Stronger than `RISE_GRAVITY_ALTITUDE_SCALE` so descents always feel faster and punchier (~0.88s max).
-pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.072;
+pub const GRAVITY: f64 = 34.0;
+/// Sub-linear altitude exponent (`p = 0.65`) so air time genuinely grows with height (`T ~ H^0.175`)
+/// instead of staying constant like a harmonic oscillator, while still keeping km+ arcs brisk.
+pub const GRAVITY_ALTITUDE_EXPONENT: f64 = 0.65;
+/// Altitude multiplier applied to downward gravity while rising (`GRAVITY * (1 + scale * altitude^p)`).
+pub const RISE_GRAVITY_ALTITUDE_SCALE: f64 = 0.10;
+/// Altitude multiplier applied to downward gravity while falling (`GRAVITY * (1 + scale * altitude^p)`).
+/// Stronger than `RISE_GRAVITY_ALTITUDE_SCALE` so descents always feel faster than climbs.
+pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.24;
 
 /// Returns effective downward gravitational acceleration (`m/s^2`).
 ///
-/// Both rising and falling gravity scale smoothly with altitude so bounces remain snappy
-/// and bounded at every scale (meters to millions of kilometers), while falling gravity
-/// pulls harder than rising gravity for punchy high-altitude drops.
+/// Uses a sub-linear power curve (`altitude^0.65`) so higher bounces genuinely hang in the air
+/// longer than small hops, while falling gravity still pulls harder than rising gravity.
 pub fn effective_gravity(altitude: f64, velocity_y: f64) -> f64 {
     if altitude <= 0.0 {
         return GRAVITY;
@@ -28,7 +29,20 @@ pub fn effective_gravity(altitude: f64, velocity_y: f64) -> f64 {
     } else {
         RISE_GRAVITY_ALTITUDE_SCALE
     };
-    GRAVITY * (1.0 + scale * altitude)
+    GRAVITY * (1.0 + scale * altitude.powf(GRAVITY_ALTITUDE_EXPONENT))
+}
+
+/// Exact ground launch speed (`m/s`) required to reach `peak_altitude` under rising gravity.
+///
+/// Potential energy: `U(H) = GRAVITY * (H + (k / (p + 1)) * H^(p + 1))`.
+pub fn launch_speed_for_peak_altitude(peak_altitude: f64) -> f64 {
+    if !peak_altitude.is_finite() || peak_altitude <= 0.0 {
+        return 0.0;
+    }
+    let k = RISE_GRAVITY_ALTITUDE_SCALE;
+    let p1 = GRAVITY_ALTITUDE_EXPONENT + 1.0;
+    let potential = GRAVITY * (peak_altitude + (k / p1) * peak_altitude.powf(p1));
+    (2.0 * potential).sqrt()
 }
 
 /// Exact peak altitude (meters) reached from ground launch speed `v` under rising gravity.
@@ -36,18 +50,24 @@ pub fn peak_altitude_for_launch_speed(launch_speed: f64) -> f64 {
     if !launch_speed.is_finite() || launch_speed <= 0.0 {
         return 0.0;
     }
+    let target = (launch_speed * launch_speed) / (2.0 * GRAVITY);
     let k = RISE_GRAVITY_ALTITUDE_SCALE;
-    let linear_h = (launch_speed * launch_speed) / (2.0 * GRAVITY);
-    ((1.0 + 2.0 * k * linear_h).sqrt() - 1.0) / k
-}
+    let p = GRAVITY_ALTITUDE_EXPONENT;
+    let p1 = p + 1.0;
 
-/// Exact ground launch speed (`m/s`) required to reach `peak_altitude` under rising gravity.
-pub fn launch_speed_for_peak_altitude(peak_altitude: f64) -> f64 {
-    if !peak_altitude.is_finite() || peak_altitude <= 0.0 {
-        return 0.0;
+    // Initial guess blending small-H (linear) and large-H (asymptotic power) limits.
+    let mut h = target.min(((target * p1) / k).powf(1.0 / p1)).max(1e-9);
+    for _ in 0..16 {
+        let hp = h.powf(p);
+        let f = h + (k / p1) * h * hp - target;
+        let df = 1.0 + k * hp;
+        let step = f / df;
+        h = (h - step).max(1e-12);
+        if step.abs() <= 1e-12 * h.max(1.0) {
+            break;
+        }
     }
-    let k = RISE_GRAVITY_ALTITUDE_SCALE;
-    (2.0 * GRAVITY * (peak_altitude + 0.5 * k * peak_altitude * peak_altitude)).sqrt()
+    h
 }
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
