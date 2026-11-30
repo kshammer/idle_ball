@@ -415,6 +415,37 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
+	# Smoke Check 1 (M11): Aurora Thermal Updrafts bridge & once-per-arc event
+	var updraft_save := '{"version":5,"chamber_mode":"SkyClimb","energy":50000.0,"total_energy":50000.0,"total_bounces":15,"best_altitude":80.0,"run_best_altitude":80.0,"run_total_energy":50000.0,"trampoline":2,"tap_thrust":5,"pulse_charge":4,"impact_value":2,"auto_pulse":1,"booster_rocket":1,"starlight_shards":30,"prestige_count":1,"warp_thrust":1,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0}'
+	if not _assert_true(sim.load_json(updraft_save), "Expected load_json(updraft_save) to succeed"):
+		sim.free()
+		return
+	for _u_tap in range(5):
+		sim.tap()
+	var saw_updraft_ev := false
+	for _u_step in range(300):
+		var u_res: Dictionary = sim.step_sim(1.0 / 60.0)
+		var u_arr: Array = u_res.get("updrafts", [])
+		for u in u_arr:
+			if float(u.get("energy_gained", 0.0)) > 0.0:
+				saw_updraft_ev = true
+		if saw_updraft_ev:
+			break
+	if not _assert_true(saw_updraft_ev and sim.get_hud_snapshot().has("in_updraft"), "Expected Aurora Updraft burst event and 'in_updraft' HUD key"):
+		sim.free()
+		return
+
+	# Smoke Check 2 (M11): Starlight Constellations bridge (6 items, buy & persist)
+	if not _assert_true(sim.get_constellations().size() == 6, "Expected 6 Starlight Constellations"):
+		sim.free()
+		return
+	if not _assert_true(sim.buy_constellation("lyra") and sim.buy_constellation("cygnus"), "Expected to buy 'lyra' (5★) and 'cygnus' (12★) constellations with 30 shards"):
+		sim.free()
+		return
+	if not _assert_true(int(sim.get_hud_snapshot().get("unlocked_constellation_count", 0)) == 2, "Expected unlocked_constellation_count == 2"):
+		sim.free()
+		return
+
 	sim.free()
 
 	# 6. Instantiate res://scenes/main.tscn, test Store tabs, Prestige UI, playfield tap, and close
@@ -479,6 +510,9 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_prestige_cards().size() == 6, "Expected 6 prestige cards inside StoreWindow"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_constellation_count() == 6, "Expected 6 Starlight Constellation rows inside PRESTIGE tab"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_void_relic_cards().size() == 4, "Expected 4 void relic cards inside StoreWindow"):
@@ -597,6 +631,23 @@ func _run_tests() -> void:
 		return
 	main._on_supporter_purchase_requested()
 	if not _assert_true(bool(main_sim.get_hud_snapshot().get("supporter_pack_owned", false)), "Expected Supporter Pack purchase flow to activate entitlement"):
+		main.queue_free()
+		return
+
+	# Smoke Check 3 (M11): Procedural Lo-Fi Ambient Pad toggle & headless safety
+	var audio_node: HarmonicAudio = main.get_audio()
+	if not _assert_true(audio_node != null and audio_node.is_ambient_enabled(), "Expected HarmonicAudio ambient pad enabled by default"):
+		main.queue_free()
+		return
+	main._on_ambient_toggled(false)
+	if not _assert_true(not audio_node.is_ambient_enabled(), "Expected ambient pad disabled after _on_ambient_toggled(false)"):
+		main.queue_free()
+		return
+	main._on_ambient_toggled(true)
+	audio_node.set_altitude_mood(0.5)
+
+	# Smoke Check 4 (M11): App Store vector icon asset present
+	if not _assert_true(FileAccess.file_exists("res://icon.svg"), "Expected res://icon.svg app icon asset to exist"):
 		main.queue_free()
 		return
 	for t_id in range(4):

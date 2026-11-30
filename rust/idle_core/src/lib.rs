@@ -1,6 +1,7 @@
 //! Pure-Rust simulation engine for Cosmic Pulse (zero Godot dependencies).
 
 pub mod bounties;
+pub mod constellations;
 pub mod cosmetics;
 pub mod economy;
 pub mod endgame;
@@ -14,6 +15,7 @@ pub use bounties::{
     BountyReadyEvent, BountyRollContext, BountyView, MAX_BOUNTY_MASTERY_STACKS,
     bounty_mastery_multiplier, snap_nice_altitude,
 };
+pub use constellations::{ConstellationId, ConstellationView};
 pub use cosmetics::{CosmeticUnlockContext, OrbSkinId, OrbSkinView, TrailStyleId, TrailStyleView};
 pub use economy::{
     BASE_MAX_CHARGE, BulkMode, FlightCore, MilestoneId, MilestoneUnlockEvent, MilestoneView,
@@ -28,11 +30,12 @@ pub use endgame::{
 };
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
-    ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE, LandingEvent,
-    OrbState, PERFECT_PRE_IMPACT_BUFFER_SEC, PERFECT_RELEASE_GRACE_SEC, PeakEvent, PulseEvent,
-    RingCollectEvent, SKY_RING_ALTITUDES, SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION,
-    ZoneUnlockEvent, arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
-    peak_altitude_for_launch_speed,
+    AURORA_UPDRAFT_BANDS, ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE,
+    LandingEvent, OrbState, PERFECT_PRE_IMPACT_BUFFER_SEC, PERFECT_RELEASE_GRACE_SEC, PeakEvent,
+    PulseEvent, RingCollectEvent, SKY_RING_ALTITUDES, SkyRingView, StepOutput,
+    TRAMPOLINE_CONTACT_DURATION, UpdraftEvent, ZoneUnlockEvent, arc_gravity_for_peak,
+    is_prism_ring_index, launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
+    updraft_band_at,
 };
 pub use research::{
     ActiveResearch, COMET_DURATION_SECS, COSMIC_EVENT_WINDOW_SECS, CometCollectEvent,
@@ -89,6 +92,7 @@ pub struct Simulation {
     total_rings_collected: u64,
     best_meteor_mult: f64,
     unlocked_milestones: HashSet<MilestoneId>,
+    unlocked_constellations: HashSet<ConstellationId>,
     completed_research: HashSet<ResearchId>,
     active_research: Vec<ActiveResearch>,
     void_prisms: u64,
@@ -127,6 +131,7 @@ pub struct Simulation {
     stage_three_fired_this_arc: bool,
     collected_rings: [bool; SKY_RING_ALTITUDES.len()],
     rings_collected_this_arc: u32,
+    entered_updrafts: [bool; AURORA_UPDRAFT_BANDS.len()],
     peak_meteor_intensity: f32,
     highest_zone_index: usize,
     auto_pulse_cooldown: f64,
@@ -176,6 +181,7 @@ impl Simulation {
             total_rings_collected: 0,
             best_meteor_mult: 1.0,
             unlocked_milestones: HashSet::new(),
+            unlocked_constellations: HashSet::new(),
             completed_research: HashSet::new(),
             active_research: Vec::new(),
             void_prisms: 0,
@@ -214,6 +220,7 @@ impl Simulation {
             stage_three_fired_this_arc: false,
             collected_rings: [false; SKY_RING_ALTITUDES.len()],
             rings_collected_this_arc: 0,
+            entered_updrafts: [false; AURORA_UPDRAFT_BANDS.len()],
             peak_meteor_intensity: 0.0,
             highest_zone_index: 0,
             auto_pulse_cooldown: 0.0,
@@ -250,6 +257,7 @@ impl Simulation {
         }
 
         // Starlight Comet lifecycle (only counts down while actively playing so resting state stays idle)
+        let mut auto_collected_comets = Vec::new();
         if let Some(mut comet) = self.active_comet {
             comet.elapsed += dt;
             if comet.elapsed >= comet.duration {
@@ -257,6 +265,12 @@ impl Simulation {
                 self.comet_cooldown_secs = self.roll_comet_cooldown();
             } else {
                 self.active_comet = Some(comet);
+                if self.has_constellation(ConstellationId::Cygnus)
+                    && comet.progress() >= 0.75
+                    && let Some(ev) = self.collect_comet()
+                {
+                    auto_collected_comets.push(ev);
+                }
             }
         } else if self.total_bounces > 0 || self.orb.altitude > 0.0 || self.upgrades.auto_pulse >= 1
         {
@@ -358,6 +372,18 @@ impl Simulation {
             milestone_energy_multiplier: self.milestone_energy_multiplier(),
             combo_multiplier: self.combo_multiplier(),
             meteor_mastery_level: self.prestige_upgrades.meteor_mastery,
+            updraft_lift_frac: if self.has_constellation(ConstellationId::Vela) {
+                0.56
+            } else {
+                0.28
+            },
+            updraft_energy_mult: if self.has_constellation(ConstellationId::Vela) {
+                2.0
+            } else {
+                1.0
+            },
+            draco_meteor_nova: self.has_constellation(ConstellationId::Draco),
+            orion_prism_chain: self.has_constellation(ConstellationId::Orion),
         };
 
         let phys = match self.chamber_mode {
@@ -377,6 +403,7 @@ impl Simulation {
                     stage_three_fired_this_arc: &mut self.stage_three_fired_this_arc,
                     collected_rings: &mut self.collected_rings,
                     rings_collected_this_arc: &mut self.rings_collected_this_arc,
+                    entered_updrafts: &mut self.entered_updrafts,
                     trampoline_flex: &mut self.trampoline_flex,
                     trampoline_flex_vel: &mut self.trampoline_flex_vel,
                     peak_meteor_intensity: &mut self.peak_meteor_intensity,
@@ -398,6 +425,10 @@ impl Simulation {
             self.total_rings_collected = self.total_rings_collected.saturating_add(1);
             self.add_energy(ring.energy_gained);
             self.advance_bounties_add(BountyKind::CollectRings, 1.0);
+        }
+
+        for updraft in &phys.updrafts {
+            self.add_energy(updraft.energy_gained);
         }
 
         for landing in &phys.landings {
@@ -477,6 +508,8 @@ impl Simulation {
             triggered_pulses,
             zone_unlocks: phys.zone_unlocks,
             rings: phys.rings,
+            updrafts: phys.updrafts,
+            auto_collected_comets,
             milestones,
             challenges_completed,
             bounties_ready,
@@ -739,14 +772,23 @@ impl Simulation {
             );
         }
 
+        let mut lyra_echo = false;
         if is_perfect {
             self.perfect_bounces_total = self.perfect_bounces_total.saturating_add(1);
             self.bounce_streak = self.bounce_streak.saturating_add(1);
             self.best_streak = self.best_streak.max(self.bounce_streak);
             self.advance_bounties_add(BountyKind::PerfectBounces, 1.0);
+            if self.has_constellation(ConstellationId::Lyra)
+                && self.perfect_bounces_total.is_multiple_of(3)
+            {
+                lyra_echo = true;
+            }
         }
 
         self.orb.charge = (self.orb.charge - 1.0).max(0.0);
+        if lyra_echo {
+            self.orb.charge = (self.orb.charge + 1.0).min(self.orb.max_charge as f64);
+        }
         let warp_mult = self.prestige_upgrades.warp_thrust_mult()
             * self.research_thrust_mult()
             * self.current_cosmic_event.thrust_mult();
@@ -782,7 +824,8 @@ impl Simulation {
         }
 
         let perfect_mult = if is_perfect {
-            2.0 * self.active_core.perfect_energy_mult() * self.harmonic_research_mult()
+            let lyra_mult = if lyra_echo { 1.40 } else { 1.0 };
+            2.0 * self.active_core.perfect_energy_mult() * self.harmonic_research_mult() * lyra_mult
         } else {
             1.0
         };
@@ -883,9 +926,15 @@ impl Simulation {
             } else {
                 1.0
             };
+            let constellation_mult = if self.has_constellation(ConstellationId::Cassiopeia) {
+                1.25
+            } else {
+                1.0
+            };
             (((self.run_best_altitude / 1_250.0).powf(0.58)
                 * (1.0 + (self.run_total_energy.max(1.0).log10() / 7.5)))
-                * research_mult)
+                * research_mult
+                * constellation_mult)
                 .floor()
                 .max(1.0) as u64
         }
@@ -908,6 +957,7 @@ impl Simulation {
         self.stage_three_fired_this_arc = false;
         self.collected_rings.fill(false);
         self.rings_collected_this_arc = 0;
+        self.entered_updrafts.fill(false);
         self.peak_meteor_intensity = 0.0;
         self.auto_pulse_cooldown = 0.0;
         self.auto_buyer_cooldown = 0.0;
@@ -1228,6 +1278,58 @@ impl Simulation {
             .count() as u32
     }
 
+    /// Returns whether Starlight Constellation `id` is permanently unlocked.
+    pub fn has_constellation(&self, id: ConstellationId) -> bool {
+        self.unlocked_constellations.contains(&id)
+    }
+
+    pub fn unlocked_constellation_count(&self) -> usize {
+        self.unlocked_constellations.len()
+    }
+
+    /// Number of locked Starlight Constellations currently affordable with Starlight Shards.
+    pub fn affordable_constellation_count(&self) -> u32 {
+        ConstellationId::ALL
+            .iter()
+            .filter(|&&id| {
+                !self.unlocked_constellations.contains(&id)
+                    && self.starlight_shards >= id.cost_shards()
+            })
+            .count() as u32
+    }
+
+    /// Returns UI snapshots for all 6 permanent Starlight Constellations.
+    pub fn constellations(&self) -> Vec<ConstellationView> {
+        ConstellationId::ALL
+            .iter()
+            .map(|&id| {
+                ConstellationView::build(
+                    id,
+                    self.unlocked_constellations.contains(&id),
+                    self.starlight_shards,
+                )
+            })
+            .collect()
+    }
+
+    /// Permanently unlocks a Starlight Constellation with Starlight Shards (persists across Folds!).
+    pub fn buy_constellation(&mut self, id: ConstellationId) -> bool {
+        if self.unlocked_constellations.contains(&id) || self.starlight_shards < id.cost_shards() {
+            return false;
+        }
+        self.starlight_shards -= id.cost_shards();
+        self.unlocked_constellations.insert(id);
+        true
+    }
+
+    fn cassiopeia_drone_mult(&self) -> f64 {
+        if self.has_constellation(ConstellationId::Cassiopeia) {
+            1.25
+        } else {
+            1.0
+        }
+    }
+
     fn evaluate_milestones(&mut self) -> Vec<MilestoneUnlockEvent> {
         let mut unlocked_now = Vec::new();
         for id in MilestoneId::ALL {
@@ -1408,6 +1510,7 @@ impl Simulation {
             .upgrades
             .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45, self.active_core)
             * self.drone_research_mult()
+            * self.cassiopeia_drone_mult()
             * zone_mult
             * perm_global
             * self.prestige_upgrades.starlight_yield_mult()
@@ -2168,6 +2271,7 @@ impl Simulation {
         }
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
         base * self.drone_research_mult()
+            * self.cassiopeia_drone_mult()
             * zone_mult
             * self.combo_multiplier()
             * self.global_energy_multiplier()
@@ -2350,6 +2454,13 @@ impl Simulation {
             .collect();
         unlocked.sort();
 
+        let mut unlocked_const: Vec<String> = self
+            .unlocked_constellations
+            .iter()
+            .map(|c| c.as_key().to_string())
+            .collect();
+        unlocked_const.sort();
+
         let mut completed_res: Vec<String> = self
             .completed_research
             .iter()
@@ -2399,6 +2510,7 @@ impl Simulation {
             best_streak: self.best_streak,
             best_meteor_mult: self.best_meteor_mult,
             unlocked_milestones: unlocked,
+            unlocked_constellations: unlocked_const,
             completed_research: completed_res,
             active_research: self.active_research.clone(),
             overdrive_remaining_secs: self.overdrive_remaining_secs,
@@ -2470,6 +2582,11 @@ impl Simulation {
             .iter()
             .filter_map(|k| MilestoneId::from_key(k))
             .collect();
+        let unlocked_constellations: HashSet<ConstellationId> = data
+            .unlocked_constellations
+            .iter()
+            .filter_map(|k| ConstellationId::from_key(k))
+            .collect();
         let completed_research: HashSet<ResearchId> = data
             .completed_research
             .iter()
@@ -2521,6 +2638,7 @@ impl Simulation {
                 stage_two_active: false,
                 stage_three_active: false,
                 meteor_intensity: 0.0,
+                in_updraft: false,
             },
             eps: RollingEps::default(),
             arc_elapsed_secs: 0.0,
@@ -2535,6 +2653,7 @@ impl Simulation {
             total_rings_collected: data.total_rings_collected,
             best_meteor_mult: data.best_meteor_mult,
             unlocked_milestones,
+            unlocked_constellations,
             completed_research,
             active_research: data.active_research,
             current_cosmic_event: CosmicEventId::SolarWind,
@@ -2568,6 +2687,7 @@ impl Simulation {
             stage_three_fired_this_arc: false,
             collected_rings: [false; SKY_RING_ALTITUDES.len()],
             rings_collected_this_arc: 0,
+            entered_updrafts: [false; AURORA_UPDRAFT_BANDS.len()],
             peak_meteor_intensity: 0.0,
             highest_zone_index,
             auto_pulse_cooldown: 0.0,
@@ -3635,5 +3755,213 @@ mod tests {
                 .iter()
                 .any(|t| t.id == TrailStyleId::StarlightBeads && t.unlocked)
         );
+    }
+
+    #[test]
+    fn aurora_updrafts_boost_climbing_and_award_burst_once_per_arc() {
+        // Opening bounces (< 38m) never trigger Aurora Updrafts
+        let mut opening = Simulation::new();
+        for _ in 0..5 {
+            opening.tap();
+        }
+        let mut saw_early_updraft = false;
+        for _ in 0..300 {
+            let out = opening.step(1.0 / 60.0);
+            if !out.updrafts.is_empty() {
+                saw_early_updraft = true;
+            }
+        }
+        assert!(
+            !saw_early_updraft,
+            "opening bounces below 38m must not trigger Aurora Updrafts"
+        );
+
+        // Climbing into Band 0 (38m..54m) emits UpdraftEvent once per arc and Vela doubles lift + energy
+        let mut normal = Simulation::new();
+        normal.orb.altitude = 34.0;
+        normal.orb.velocity_y = 28.0;
+        normal.orb.current_peak = 34.0;
+
+        let mut vela = normal.clone();
+        vela.unlocked_constellations.insert(ConstellationId::Vela);
+
+        let mut normal_updrafts = Vec::new();
+        let mut vela_updrafts = Vec::new();
+        let mut saw_in_updraft = false;
+        for _ in 0..240 {
+            let out_n = normal.step(1.0 / 60.0);
+            normal_updrafts.extend(out_n.updrafts);
+            if normal.orb().in_updraft {
+                saw_in_updraft = true;
+            }
+            let out_v = vela.step(1.0 / 60.0);
+            vela_updrafts.extend(out_v.updrafts);
+        }
+        assert!(
+            saw_in_updraft,
+            "expected orb.in_updraft == true while climbing inside band 0"
+        );
+        assert_eq!(
+            normal_updrafts.len(),
+            1,
+            "Band 0 updraft must fire exactly once per arc"
+        );
+        assert_eq!(normal_updrafts[0].band_index, 0);
+        assert!(normal_updrafts[0].energy_gained > 0.0);
+        assert_eq!(vela_updrafts.len(), 1);
+        assert!(
+            vela.lifetime_best_altitude() > normal.lifetime_best_altitude() + 1.0,
+            "Vela 56% updraft lift should extend climb apex higher than normal 28% lift"
+        );
+        assert!(
+            (vela_updrafts[0].energy_gained / normal_updrafts[0].energy_gained - 2.0).abs() < 1e-3,
+            "Vela should award 2.0x Updraft burst Energy"
+        );
+    }
+
+    #[test]
+    fn starlight_constellations_all_six_synergies_and_persistence() {
+        let mut sim = Simulation::new();
+        assert_eq!(sim.constellations().len(), 6);
+        sim.starlight_shards = 1_000;
+
+        // Purchase all 6 Constellations
+        for id in ConstellationId::ALL {
+            assert!(sim.buy_constellation(id));
+            assert!(!sim.buy_constellation(id)); // one-time permanent unlock
+        }
+        assert_eq!(sim.unlocked_constellation_count(), 6);
+
+        // 1. Lyra: Every 3rd Perfect Bounce refunds +1 Charge and grants +40% Perfect Energy
+        seed_energy(&mut sim, 10_000.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        sim.perfect_bounces_total = 2; // next perfect is #3!
+        sim.orb.charge = 3.0;
+        sim.trampoline_contact = TrampolineContactState {
+            elapsed: 0.02,
+            duration: TRAMPOLINE_CONTACT_DURATION,
+            dip_amp: 0.6,
+            launch_vy: 20.0,
+            launch_gravity: GRAVITY,
+            ignite_rocket: false,
+            rocket_burn_duration: 0.0,
+        };
+        let p3 = sim.tap();
+        assert!(p3.is_perfect);
+        assert!(
+            (sim.orb().charge - 3.0).abs() < 1e-6,
+            "Lyra 3rd Perfect Bounce should refund +1 Charge (net 0 spent)"
+        );
+
+        // 2. Cygnus: Auto-captures Starlight Comet at >= 75% progress inside step()
+        sim.active_comet = Some(CometState {
+            id: 50,
+            reward: CometRewardKind::StarlightCache,
+            elapsed: COMET_DURATION_SECS * 0.76,
+            duration: COMET_DURATION_SECS,
+            y_frac: 0.3,
+            left_to_right: true,
+        });
+        let out_cyg = sim.step(1.0 / 60.0);
+        assert_eq!(
+            out_cyg.auto_collected_comets.len(),
+            1,
+            "Cygnus must auto-capture comet at >= 75% progress"
+        );
+        assert!(sim.active_comet().is_none());
+
+        // 3 & 5. Draco (+35% slam >=1.5x + extra streak) & Orion (+25% landing per 4 rings)
+        let mut base_land = Simulation::new();
+        seed_energy(&mut base_land, 10_000.0);
+        assert!(base_land.buy_upgrade(UpgradeId::Trampoline));
+        base_land.orb.altitude = 1.0;
+        base_land.orb.velocity_y = -60.0;
+        base_land.orb.current_peak = 300.0;
+        base_land.peak_meteor_intensity = 0.8; // meteor_mult = 1 + 1.2*0.8 = 1.96 >= 1.5
+        base_land.rings_collected_this_arc = 4;
+
+        let mut draco_orion = base_land.clone();
+        draco_orion
+            .unlocked_constellations
+            .insert(ConstellationId::Draco);
+        draco_orion
+            .unlocked_constellations
+            .insert(ConstellationId::Orion);
+
+        let mut l_base = None;
+        let mut l_do = None;
+        for _ in 0..20 {
+            if l_base.is_none() {
+                l_base = base_land.step(1.0 / 60.0).landings.into_iter().next();
+            }
+            if l_do.is_none() {
+                l_do = draco_orion.step(1.0 / 60.0).landings.into_iter().next();
+            }
+        }
+        let lb = l_base.expect("base landing");
+        let ldo = l_do.expect("draco+orion landing");
+        assert!((ldo.meteor_multiplier / lb.meteor_multiplier - 1.35).abs() < 1e-3);
+        assert!((ldo.energy_gained / lb.energy_gained - (1.35 * 1.25)).abs() < 1e-3);
+        assert_eq!(
+            draco_orion.bounce_streak(),
+            base_land.bounce_streak() + 1,
+            "Draco must grant +1 extra Bounce Streak on 1.5x+ Meteor Slam"
+        );
+
+        // 6. Cassiopeia (+25% Drone EPS & +25% Prestige Shards)
+        let mut cass_base = Simulation::new();
+        seed_energy(&mut cass_base, 1_000_000.0);
+        assert!(cass_base.buy_upgrade(UpgradeId::OrbitalDrones));
+        cass_base.run_best_altitude = 10_000.0;
+        cass_base.run_total_energy = 1_000_000.0;
+        let mut cass_on = cass_base.clone();
+        cass_on
+            .unlocked_constellations
+            .insert(ConstellationId::Cassiopeia);
+        assert!((cass_on.drone_eps() / cass_base.drone_eps() - 1.25).abs() < 1e-3);
+        assert!(cass_on.pending_prestige_shards() > cass_base.pending_prestige_shards());
+
+        // Constellations persist across BOTH Horizon Shift and Cosmic Fold AND save/load!
+        sim.run_best_altitude = 2_000_000.0;
+        sim.fold_best_altitude = 2_000_000.0;
+        sim.orb.best_altitude = 2_000_000.0;
+        assert!(sim.prestige() >= 1);
+        assert_eq!(sim.unlocked_constellation_count(), 6);
+        assert!(sim.cosmic_fold() >= 1);
+        assert_eq!(sim.unlocked_constellation_count(), 6);
+        let json = sim.to_save_json_at(1_800_000_000).expect("save m11");
+        let restored = Simulation::from_save_json(&json).expect("load m11");
+        assert_eq!(restored.unlocked_constellation_count(), 6);
+    }
+
+    #[test]
+    fn m11_backward_compatible_save_migration() {
+        let pre_m11 = r#"{
+            "version": 5,
+            "chamber_mode": "SkyClimb",
+            "energy": 1000.0,
+            "total_energy": 2000.0,
+            "total_bounces": 15,
+            "best_altitude": 90.0,
+            "run_best_altitude": 90.0,
+            "run_total_energy": 2000.0,
+            "trampoline": 1,
+            "tap_thrust": 1,
+            "pulse_charge": 0,
+            "impact_value": 1,
+            "auto_pulse": 0,
+            "booster_rocket": 0,
+            "starlight_shards": 20,
+            "prestige_count": 1,
+            "warp_thrust": 0,
+            "starlight_yield": 0,
+            "hyper_core": 0,
+            "meteor_mastery": 0
+        }"#;
+        let sim = Simulation::from_save_json(pre_m11).expect("pre-m11 migration");
+        assert_eq!(sim.unlocked_constellation_count(), 0);
+        assert_eq!(sim.constellations().len(), 6);
+        assert_eq!(sim.affordable_constellation_count(), 2); // Lyra (5) and Cygnus (12)
+        assert!(!sim.orb().in_updraft);
     }
 }

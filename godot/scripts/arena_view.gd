@@ -29,6 +29,14 @@ const ZONE_GATE_THRESHOLDS := [
 	{"alt": 100000000.0, "label": "▲ ASTRAL WARP • 100Mm", "color": Color(0.56, 0.94, 0.88, 1.0)},
 	{"alt": 10000000000.0, "label": "▲ INFINITE VAPOR • 10Gm", "color": Color(0.98, 0.90, 0.66, 1.0)},
 ]
+const AURORA_UPDRAFT_BANDS := [
+	[38.0, 54.0],
+	[175.0, 225.0],
+	[680.0, 850.0],
+	[4200.0, 5400.0],
+	[42000.0, 56000.0],
+	[450000.0, 620000.0],
+]
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
@@ -71,6 +79,8 @@ var _active_challenge_name: String = ""
 var _active_challenge_target_text: String = ""
 var _active_orb_skin_key: String = "vapor_pulse"
 var _active_trail_style_key: String = "silk_ribbon"
+var _perfect_bounces_total: int = 0
+var _in_updraft: bool = false
 var _sky_rings: Array = []
 
 # World-anchored effects
@@ -227,6 +237,8 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_active_challenge_target_text = String(hud.get("active_challenge_target_formatted", ""))
 		_active_orb_skin_key = String(hud.get("active_orb_skin_key", "vapor_pulse"))
 		_active_trail_style_key = String(hud.get("active_trail_style_key", "silk_ribbon"))
+		_perfect_bounces_total = int(hud.get("perfect_bounces_total", 0))
+		_in_updraft = bool(hud.get("in_updraft", false))
 		if _comet_active:
 			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
@@ -323,6 +335,14 @@ func add_ring_collects(rings: Array) -> void:
 		if not txt.is_empty():
 			var col := Color(0.98, 0.86, 0.48, 1.0) if is_prism else Color(0.56, 0.94, 0.96, 1.0)
 			_spawn_popup(alt, txt, col, 0.98 if is_prism else 0.90, -28.0, 1.15 if is_prism else 1.05)
+
+
+func add_updrafts(updrafts: Array) -> void:
+	for u in updrafts:
+		var alt := float(u.get("altitude", _altitude))
+		var energy_label := String(u.get("energy_label", ""))
+		var txt := "≈ UPDRAFT %s ⚡" % energy_label if not energy_label.is_empty() else "≈ UPDRAFT"
+		_spawn_popup(alt, txt, Color(0.54, 0.96, 0.84, 1.0), 1.02, 30.0, 1.08)
 
 
 func add_landings(landings: Array) -> void:
@@ -644,7 +664,8 @@ func _draw() -> void:
 	# 1. Streaming Altitude Ruler on right edge + subtle vertical flight rail
 	_draw_altitude_ruler(rect, cx, font, min_dim)
 
-	# 2. World-anchored subtle Sky Zone Threshold Gates, Best Record Line & floating Sky Rings
+	# 2. World-anchored Aurora Updraft vertical curtains, Sky Zone Threshold Gates, Record Line & Sky Rings
+	_draw_aurora_updrafts(rect, cx, orb_r)
 	_draw_zone_threshold_gates(rect, font, min_dim)
 	_draw_best_record_line(rect, font, min_dim)
 	_draw_sky_rings(rect, cx, orb_r)
@@ -764,6 +785,41 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 						Color(0.76, 0.84, 0.92, 0.50 * alpha)
 					)
 		alt += draw_step
+
+
+func _draw_aurora_updrafts(rect: Rect2, cx: float, orb_r: float) -> void:
+	var clip_top := rect.position.y + 14.0
+	var clip_bot := rect.position.y + rect.size.y * 0.83
+	for band_idx in range(AURORA_UPDRAFT_BANDS.size()):
+		var band: Array = AURORA_UPDRAFT_BANDS[band_idx]
+		var y_bot := _alt_to_y(rect, float(band[0]))
+		var y_top := _alt_to_y(rect, float(band[1]))
+		if y_bot < clip_top or y_top > clip_bot:
+			continue
+		var vis_top := maxf(y_top, clip_top)
+		var vis_bot := minf(y_bot, clip_bot)
+		var vis_h := vis_bot - vis_top
+		if vis_h < 6.0:
+			continue
+		var phase_base := _elapsed * 0.45 + float(band_idx) * 1.1
+		var boost_a := 1.25 if _in_updraft else 1.0
+		var segs := 8
+		for side_val in [-1.0, 1.0]:
+			var side: float = float(side_val)
+			for strand in range(2):
+				var base_offset := orb_r * (2.05 if strand == 0 else 3.05) * side
+				var pts := PackedVector2Array()
+				for s in range(segs + 1):
+					var f := float(s) / float(segs)
+					var py := lerpf(vis_top, vis_bot, f)
+					var sway := sin(phase_base + f * 3.1 + float(strand) * 1.3) * (orb_r * 0.22)
+					pts.append(Vector2(cx + base_offset + sway, py))
+				var col := (
+					Color(0.52, 0.94, 0.84, minf(0.16, 0.13 * boost_a))
+					if strand == 0
+					else Color(0.76, 0.64, 0.98, minf(0.15, 0.10 * boost_a))
+				)
+				draw_polyline(pts, col, 6.0 if strand == 0 else 4.0, true)
 
 
 func _draw_zone_threshold_gates(rect: Rect2, font: Font, min_dim: float) -> void:
@@ -1576,6 +1632,20 @@ func _draw_charge_bar(rect: Rect2, font: Font, min_dim: float) -> void:
 			micro_sz,
 			count_col
 		)
+
+		if _trampoline_level >= 1 and _perfect_bounces_total < 2 and _trampoline_impact_eta >= 0.0 and _trampoline_impact_eta <= 0.45:
+			var cue_alpha := lerpf(0.20, 0.68, clampf(1.0 - (_trampoline_impact_eta / 0.45), 0.0, 1.0))
+			var cue_txt := "TAP ON GOLD RING FOR PERFECT ×2"
+			var cue_w := font.get_string_size(cue_txt, HORIZONTAL_ALIGNMENT_CENTER, -1, micro_sz).x
+			draw_string(
+				font,
+				Vector2(bar_x + (bar_w - cue_w) * 0.5, label_y - 20.0),
+				cue_txt,
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				micro_sz,
+				Color(0.98, 0.86, 0.54, cue_alpha)
+			)
 
 		if _empty_charge_flash > 0.02:
 			var warn_txt := "LAND TO RECHARGE"

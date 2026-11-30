@@ -10,6 +10,7 @@ use crate::economy::{
     STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone, sky_zone_for_altitude,
 };
 use crate::endgame::ChallengeCompleteEvent;
+use crate::research::CometCollectEvent;
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 30.0;
@@ -23,6 +24,25 @@ pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
 pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.140;
 /// Pre-impact input buffer window (seconds) where tapping just before trampoline touchdown arms an automatic Perfect Bounce.
 pub const PERFECT_PRE_IMPACT_BUFFER_SEC: f32 = 0.085;
+
+/// Altitudes (meters) of 6 fixed atmospheric Aurora Thermal Updraft bands `(min_alt, max_alt)`.
+/// While climbing (`velocity_y > 0.0`) inside a band, buoyant lift gently extends the apex and
+/// awards a once-per-band-per-arc Energy burst.
+pub const AURORA_UPDRAFT_BANDS: [(f64, f64); 6] = [
+    (38.0, 54.0),
+    (175.0, 225.0),
+    (680.0, 850.0),
+    (4_200.0, 5_400.0),
+    (42_000.0, 56_000.0),
+    (450_000.0, 620_000.0),
+];
+
+/// Returns the Aurora Updraft band index containing `altitude`, if any.
+pub fn updraft_band_at(altitude: f64) -> Option<usize> {
+    AURORA_UPDRAFT_BANDS
+        .iter()
+        .position(|&(min_alt, max_alt)| altitude >= min_alt && altitude <= max_alt)
+}
 
 /// Altitudes (meters) of calm floating Sky Rings that refill Charge and award burst Energy per arc.
 pub const SKY_RING_ALTITUDES: [f64; 16] = [
@@ -123,6 +143,7 @@ pub struct OrbState {
     pub stage_two_active: bool,
     pub stage_three_active: bool,
     pub meteor_intensity: f32,
+    pub in_updraft: bool,
 }
 
 impl Default for OrbState {
@@ -143,6 +164,7 @@ impl Default for OrbState {
             stage_two_active: false,
             stage_three_active: false,
             meteor_intensity: 0.0,
+            in_updraft: false,
         }
     }
 }
@@ -213,6 +235,14 @@ pub struct PulseEvent {
     pub succeeded: bool,
 }
 
+/// Emitted once per Aurora Updraft band per climb arc when ascending into the band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpdraftEvent {
+    pub band_index: usize,
+    pub altitude: f64,
+    pub energy_gained: f64,
+}
+
 /// Emitted when the orb climbs into a higher Sky Zone for the first time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZoneUnlockEvent {
@@ -230,6 +260,8 @@ pub struct StepOutput {
     pub triggered_pulses: Vec<PulseEvent>,
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
     pub rings: Vec<RingCollectEvent>,
+    pub updrafts: Vec<UpdraftEvent>,
+    pub auto_collected_comets: Vec<CometCollectEvent>,
     pub milestones: Vec<MilestoneUnlockEvent>,
     pub challenges_completed: Vec<ChallengeCompleteEvent>,
     pub bounties_ready: Vec<BountyReadyEvent>,
@@ -268,6 +300,10 @@ pub(crate) struct SkyClimbParams {
     pub milestone_energy_multiplier: f64,
     pub combo_multiplier: f64,
     pub meteor_mastery_level: u32,
+    pub updraft_lift_frac: f64,
+    pub updraft_energy_mult: f64,
+    pub draco_meteor_nova: bool,
+    pub orion_prism_chain: bool,
 }
 
 /// Mutable physics-loop state bundled cleanly for `step_sky_climb`.
@@ -283,6 +319,7 @@ pub(crate) struct SkyClimbRuntime<'a> {
     pub stage_three_fired_this_arc: &'a mut bool,
     pub collected_rings: &'a mut [bool; SKY_RING_ALTITUDES.len()],
     pub rings_collected_this_arc: &'a mut u32,
+    pub entered_updrafts: &'a mut [bool; AURORA_UPDRAFT_BANDS.len()],
     pub trampoline_flex: &'a mut f32,
     pub trampoline_flex_vel: &'a mut f32,
     pub peak_meteor_intensity: &'a mut f32,
@@ -295,6 +332,7 @@ pub(crate) struct PhysicsStepEvents {
     pub peaks: Vec<PeakEvent>,
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
     pub rings: Vec<RingCollectEvent>,
+    pub updrafts: Vec<UpdraftEvent>,
     pub rocket_ignited: bool,
     pub stage_two_ignited: bool,
     pub stage_three_ignited: bool,
@@ -363,6 +401,7 @@ pub(crate) fn step_sky_climb(
         peaks: Vec::new(),
         zone_unlocks: Vec::new(),
         rings: Vec::new(),
+        updrafts: Vec::new(),
         rocket_ignited: false,
         stage_two_ignited: false,
         stage_three_ignited: false,
@@ -380,6 +419,7 @@ pub(crate) fn step_sky_climb(
         orb.meteor_intensity = 0.0;
         orb.stage_two_active = false;
         orb.stage_three_active = false;
+        orb.in_updraft = false;
         *rt.arc_gravity = GRAVITY;
         *rt.bounce_streak = 0;
         relax_squash_toward(orb, 1.0, dt);
@@ -533,10 +573,21 @@ pub(crate) fn step_sky_climb(
                     rt.rings_collected_this_arc,
                     &mut events.rings,
                 );
+                orb.in_updraft = orb.velocity_y > 0.0 && updraft_band_at(orb.altitude).is_some();
+                if orb.velocity_y > 0.0 {
+                    collect_entered_updrafts(
+                        orb,
+                        prev_alt,
+                        orb.altitude,
+                        params,
+                        rt.entered_updrafts,
+                        &mut events.updrafts,
+                    );
+                }
                 continue;
             }
 
-            // 3. Free parabolic flight under symmetric constant-per-arc gravity
+            // 3. Free parabolic flight under symmetric constant-per-arc gravity + Aurora Updraft buoyancy
             let prev_vy = orb.velocity_y;
             if prev_vy > 0.0 {
                 let g_curr = (*rt.arc_gravity).max(GRAVITY);
@@ -554,9 +605,16 @@ pub(crate) fn step_sky_climb(
             }
 
             let g = (*rt.arc_gravity).max(GRAVITY) * params.gravity_multiplier.max(1.0);
-            let next_alt = orb.altitude + prev_vy * step_dt - 0.5 * g * step_dt * step_dt;
-            orb.velocity_y = prev_vy - g * step_dt;
+            let climbing_in_updraft = prev_vy > 0.0 && updraft_band_at(orb.altitude).is_some();
+            let g_eff = if climbing_in_updraft {
+                g * (1.0 - params.updraft_lift_frac.clamp(0.0, 0.85))
+            } else {
+                g
+            };
+            let next_alt = orb.altitude + prev_vy * step_dt - 0.5 * g_eff * step_dt * step_dt;
+            orb.velocity_y = prev_vy - g_eff * step_dt;
             orb.altitude = next_alt;
+            orb.in_updraft = orb.velocity_y > 0.0 && updraft_band_at(orb.altitude).is_some();
             orb.current_peak = orb.current_peak.max(orb.altitude);
             if orb.current_peak > orb.best_altitude {
                 orb.best_altitude = orb.current_peak;
@@ -601,11 +659,22 @@ pub(crate) fn step_sky_climb(
                 rt.rings_collected_this_arc,
                 &mut events.rings,
             );
+            if prev_vy > 0.0 {
+                collect_entered_updrafts(
+                    orb,
+                    prev_alt,
+                    orb.altitude.max(0.0),
+                    params,
+                    rt.entered_updrafts,
+                    &mut events.updrafts,
+                );
+            }
 
             // 4. Touchdown at altitude == 0.0 -> balanced payout, ring resonance, capacitor slingshot
             if orb.altitude <= 0.0 && orb.velocity_y < 0.0 {
                 let impact_speed = orb.velocity_y.abs();
                 orb.altitude = 0.0;
+                orb.in_updraft = false;
 
                 let peak = orb.current_peak.max(0.5);
                 if peak > orb.best_altitude {
@@ -624,9 +693,18 @@ pub(crate) fn step_sky_climb(
                 let meteor_bonus = (1.2 + 1.0 * params.meteor_mastery_level as f64)
                     * (*rt.peak_meteor_intensity as f64)
                     * params.core_meteor_bonus_mult;
-                let meteor_multiplier = 1.0 + meteor_bonus;
+                let mut meteor_multiplier = 1.0 + meteor_bonus;
+                let draco_triggered = params.draco_meteor_nova && meteor_multiplier >= 1.5;
+                if draco_triggered {
+                    meteor_multiplier *= 1.35;
+                }
                 let ring_resonance_mult =
                     1.0 + (*rt.rings_collected_this_arc as f64) * params.ring_resonance_per_ring;
+                let orion_chain_mult = if params.orion_prism_chain {
+                    1.0 + ((*rt.rings_collected_this_arc / 4) as f64) * 0.25
+                } else {
+                    1.0
+                };
 
                 let landing_energy = params.impact_base_value
                     * peak_factor
@@ -634,6 +712,7 @@ pub(crate) fn step_sky_climb(
                     * zone_mult
                     * meteor_multiplier
                     * ring_resonance_mult
+                    * orion_chain_mult
                     * params.combo_multiplier
                     * params.landing_energy_multiplier
                     * params.global_energy_multiplier
@@ -648,6 +727,7 @@ pub(crate) fn step_sky_climb(
                 *rt.stage_three_fired_this_arc = false;
                 rt.collected_rings.fill(false);
                 *rt.rings_collected_this_arc = 0;
+                rt.entered_updrafts.fill(false);
                 orb.flash = 1.0;
                 orb.rocket_burn_remaining = 0.0;
                 orb.stage_two_active = false;
@@ -659,7 +739,8 @@ pub(crate) fn step_sky_climb(
                 if used_trampoline {
                     let retained_height = peak * params.trampoline_retention;
                     if retained_height >= MIN_REBOUND_HEIGHT_M {
-                        *rt.bounce_streak = rt.bounce_streak.saturating_add(1);
+                        let streak_add = if draco_triggered { 2 } else { 1 };
+                        *rt.bounce_streak = rt.bounce_streak.saturating_add(streak_add);
                         *rt.best_streak = (*rt.best_streak).max(*rt.bounce_streak);
 
                         // Kinetic Capacitor converts downward Meteor Slam intensity into slingshot velocity!
@@ -777,6 +858,46 @@ fn collect_crossed_sky_rings(
                 energy_gained: energy,
                 charge_refilled,
                 is_prism,
+            });
+        }
+    }
+}
+
+fn collect_entered_updrafts(
+    orb: &OrbState,
+    prev_alt: f64,
+    curr_alt: f64,
+    params: SkyClimbParams,
+    entered_updrafts: &mut [bool; AURORA_UPDRAFT_BANDS.len()],
+    out_updrafts: &mut Vec<UpdraftEvent>,
+) {
+    let lo = prev_alt.min(curr_alt);
+    let hi = prev_alt.max(curr_alt);
+    if hi <= lo {
+        return;
+    }
+    let zone_mult = sky_zone_for_altitude(orb.best_altitude).multiplier;
+    for (idx, &(min_alt, max_alt)) in AURORA_UPDRAFT_BANDS.iter().enumerate() {
+        if entered_updrafts[idx] {
+            continue;
+        }
+        if hi >= min_alt && lo <= max_alt {
+            entered_updrafts[idx] = true;
+            let mid_alt = 0.5 * (min_alt + max_alt);
+            let alt_factor = (mid_alt / 4.0).max(1.0).powf(0.88);
+            let energy = params.impact_base_value
+                * alt_factor
+                * 0.45
+                * params.updraft_energy_mult
+                * zone_mult
+                * params.combo_multiplier
+                * params.global_energy_multiplier
+                * params.prestige_energy_multiplier
+                * params.milestone_energy_multiplier;
+            out_updrafts.push(UpdraftEvent {
+                band_index: idx,
+                altitude: curr_alt.clamp(min_alt, max_alt),
+                energy_gained: energy,
             });
         }
     }

@@ -49,9 +49,15 @@
 - [x] **Atmospheric Sky Zone Gates & Discovery Moments:** World-anchored delicate side-bracket Zone threshold markers (zero full-width stripes), calm expanding translucent Zone Discovery Halo (`max alpha 0.30`), and rising pentatonic discovery chord (`HarmonicAudio.play_zone_discovery()`).
 - [x] **App Store Services & Cosmic Supporter Pack:** Headless-safe `store_services.gd` bridge for native Google Play Billing / StoreKit 2 & opt-in Rewarded Ads, wired to `Overdrive`, `2× Offline`, and the one-time *Cosmic Supporter Pack* (`+1` Lab slot, `24h` & ad-free `2×` offline earnings, instant access to all skins & trails).
 
-### Milestone 11 — Cross-Compile Export Presets & Final App Store Polish (Next)
-- [ ] **App Store Polish Assets:** Splash screen, adaptive mobile app icon, and portrait orientation lock manifest configuration.
-- [ ] **Cross-Compile Release Artifacts:** `aarch64-linux-android` + `aarch64-apple-ios` Rust release libraries and Godot Android AAB / iOS Xcode export presets.
+### Milestone 11 — Aurora Thermal Updrafts, Starlight Constellations, Lo-Fi Ambient Soundscape & Mobile Packaging [DONE]
+- [x] **Atmospheric Aurora Thermal Updrafts:** 6 fixed altitude sky current bands (`38m` → `620km`) granting smooth buoyant lift while climbing (`28%`, doubled to `56%` with *Vela*) and once-per-band-per-arc Energy bursts, rendered as serene vertical mint-lavender curtains (`alpha <= 0.16`, zero horizontal stripes) with rising harmonic fifth audio swells (`play_updraft_swell()`).
+- [x] **Starlight Constellations (6 Permanent Build Synergies):** *Lyra* (every 3rd Perfect Bounce Harmonic Echo), *Cygnus* (auto-capture Starlight Comets at 75% flight), *Draco* (`1.5×+` Meteor Nova slam bonus + extra streak), *Vela* (2× Aurora Updraft lift & energy), *Orion* (4+ Sky Rings Prism Chain landing bonus), and *Cassiopeia* (`+25%` Drone EPS & `+25%` Horizon Shift Shards) — permanent across both Horizon Shifts & Cosmic Folds inside the `PRESTIGE` tab.
+- [x] **Procedural Lo-Fi Ambient Pad & Organic Rhythm Cue:** Ultra-soft click-free breathing C3/G3/D4 drone synthesized inside `HarmonicAudio` with altitude-reactive shimmer and `SettingsWindow` toggle (`ambient_enabled` persisted), plus a one-time calm golden micro-hint (`"TAP ON GOLD RING FOR PERFECT ×2"`) that disappears forever after 2 Perfect Bounces.
+- [x] **Mobile App Store Release Packaging:** Custom lo-fi pastel Vaporwave vector app icon (`godot/icon.svg`), configured splash screen in `project.godot`, Android/iOS ARM64 library entries in `idle_ball.gdextension`, and executable `scripts/build_mobile.sh` cross-compile helper (`--target android|ios|all --check`).
+
+### Milestone 12 — Live Store Submission & Post-Launch Telemetry (Future)
+- [ ] **Signed Release Builds:** Run `scripts/build_mobile.sh --target android|ios` on release CI / macOS Xcode runners and export signed Android AAB & iOS IPA bundles.
+- [ ] **Store Listing & Privacy Manifest:** App Store screenshots, privacy policy manifest, and store review submission.
 
 ---
 

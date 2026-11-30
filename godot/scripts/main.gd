@@ -19,6 +19,7 @@ var _theme_id: int = 0
 var _synth_id: int = 0
 var _sfx_volume: float = 0.85
 var _haptics_enabled: bool = true
+var _ambient_enabled: bool = true
 
 var _energy_label: Label
 var _eps_label: Label
@@ -100,6 +101,10 @@ func get_store_services() -> Node:
 	return _store_services
 
 
+func get_audio() -> HarmonicAudio:
+	return _audio
+
+
 func open_settings() -> void:
 	if _settings_window == null:
 		return
@@ -136,7 +141,8 @@ func _sync_store_window(hud: Dictionary) -> void:
 		_sim.get_void_relics(),
 		_sim.get_challenges(),
 		_sim.get_daily_status(now_ts),
-		_sim.get_bounties()
+		_sim.get_bounties(),
+		_sim.get_constellations()
 	)
 
 
@@ -226,6 +232,7 @@ func _build_ui() -> void:
 	_store_window.daily_claim_requested.connect(_on_daily_claim_requested)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
+	_store_window.constellation_selected.connect(_on_constellation_selected)
 	_store_window.cosmic_fold_requested.connect(_on_cosmic_fold_requested)
 	_store_window.void_relic_selected.connect(_on_void_relic_selected)
 	_store_window.challenge_start_requested.connect(_on_challenge_start_requested)
@@ -251,6 +258,7 @@ func _build_ui() -> void:
 	_settings_window.synth_selected.connect(_on_synth_selected)
 	_settings_window.volume_changed.connect(_on_volume_changed)
 	_settings_window.haptics_toggled.connect(_on_haptics_toggled)
+	_settings_window.ambient_toggled.connect(_on_ambient_toggled)
 	_settings_window.orb_skin_selected.connect(_on_orb_skin_selected)
 	_settings_window.trail_style_selected.connect(_on_trail_style_selected)
 	_settings_window.supporter_purchase_requested.connect(_on_supporter_purchase_requested)
@@ -791,6 +799,18 @@ func _process(delta: float) -> void:
 		for ring in rings:
 			_audio.play_ring_collect(int(ring.get("ring_index", 0)))
 
+	var updrafts: Array = step_result.get("updrafts", [])
+	if not updrafts.is_empty():
+		_arena.add_updrafts(updrafts)
+		var last_u: Dictionary = updrafts[updrafts.size() - 1]
+		_audio.play_updraft_swell(int(last_u.get("band_index", 0)))
+
+	var auto_comets: Array = step_result.get("auto_collected_comets", [])
+	if not auto_comets.is_empty():
+		for ac in auto_comets:
+			_arena.add_comet_collect(ac)
+		_audio.play_comet_chime()
+
 	if bool(step_result.get("stage_three_ignited", false)):
 		_audio.play_prestige_chord()
 	elif bool(step_result.get("stage_two_ignited", false)):
@@ -896,6 +916,8 @@ func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
 	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
 	_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
+	if _audio != null:
+		_audio.set_altitude_mood(_zone_mood)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -1254,6 +1276,17 @@ func _on_prestige_upgrade_requested(key: String) -> void:
 		_save_game()
 
 
+func _on_constellation_selected(key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.buy_constellation(key):
+		_audio.play_prestige_chord()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
+
+
 func _on_cosmic_fold_requested() -> void:
 	if _sim == null:
 		return
@@ -1375,6 +1408,13 @@ func _on_haptics_toggled(enabled: bool) -> void:
 	_save_prefs()
 
 
+func _on_ambient_toggled(enabled: bool) -> void:
+	_ambient_enabled = enabled
+	if _audio != null:
+		_audio.set_ambient_enabled(_ambient_enabled)
+	_save_prefs()
+
+
 func _on_save_export_requested() -> void:
 	if _sim == null or _settings_window == null:
 		return
@@ -1415,6 +1455,7 @@ func _save_prefs() -> void:
 		"synth_id": _synth_id,
 		"sfx_volume": _sfx_volume,
 		"haptics_enabled": _haptics_enabled,
+		"ambient_enabled": _ambient_enabled,
 	}
 	var file := FileAccess.open(PREFS_PATH, FileAccess.WRITE)
 	if file != null:
@@ -1433,8 +1474,10 @@ func _load_prefs() -> void:
 				_synth_id = clampi(int(d.get("synth_id", 0)), 0, 2)
 				_sfx_volume = clampf(float(d.get("sfx_volume", 0.85)), 0.0, 1.0)
 				_haptics_enabled = bool(d.get("haptics_enabled", true))
+				_ambient_enabled = bool(d.get("ambient_enabled", true))
 	_audio.set_instrument(_synth_id)
 	_audio.set_volume_linear(_sfx_volume)
+	_audio.set_ambient_enabled(_ambient_enabled)
 	if _backdrop_mat != null:
 		_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
 	if _settings_window != null:
@@ -1442,6 +1485,7 @@ func _load_prefs() -> void:
 		_settings_window.set_active_synth(_synth_id, false)
 		_settings_window.set_volume_linear(_sfx_volume)
 		_settings_window.set_haptics_enabled(_haptics_enabled)
+		_settings_window.set_ambient_enabled(_ambient_enabled)
 
 
 func _on_reset_pressed() -> void:

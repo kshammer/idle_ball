@@ -64,6 +64,8 @@ pub struct SaveData {
     #[serde(default)]
     pub unlocked_milestones: Vec<String>,
     #[serde(default)]
+    pub unlocked_constellations: Vec<String>,
+    #[serde(default)]
     pub completed_research: Vec<String>,
     #[serde(default)]
     pub active_research: Vec<ActiveResearch>,

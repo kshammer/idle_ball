@@ -8,3 +8,7 @@ reloadable = true
 
 linux.debug.x86_64 = "res://../rust/target/debug/libidle_godot.so"
 linux.release.x86_64 = "res://../rust/target/release/libidle_godot.so"
+android.debug.arm64 = "res://bin/android/libidle_godot.android.debug.arm64.so"
+android.release.arm64 = "res://bin/android/libidle_godot.android.release.arm64.so"
+ios.debug.arm64 = "res://bin/ios/libidle_godot.ios.debug.arm64.a"
+ios.release.arm64 = "res://bin/ios/libidle_godot.ios.release.arm64.a"

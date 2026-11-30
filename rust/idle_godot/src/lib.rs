@@ -1,10 +1,11 @@
 use godot::prelude::*;
 use idle_core::{
     ASTRAL_BEACON_MAX_STAGE, BountyReadyEvent, BountyView, BulkMode, ChallengeCompleteEvent,
-    ChallengeId, ChallengeView, ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent,
-    MilestoneView, OrbSkinId, OrbSkinView, PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView,
-    PulseEvent, ResearchCompleteEvent, ResearchId, ResearchView, RingCollectEvent, Simulation,
-    SkyRingView, TrailStyleId, TrailStyleView, UpgradeId, UpgradeView, VoidRelicId, VoidRelicView,
+    ChallengeId, ChallengeView, ChamberMode, CometCollectEvent, ConstellationId, ConstellationView,
+    FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView, OrbSkinId, OrbSkinView,
+    PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, ResearchCompleteEvent,
+    ResearchId, ResearchView, RingCollectEvent, Simulation, SkyRingView, TrailStyleId,
+    TrailStyleView, UpdraftEvent, UpgradeId, UpgradeView, VoidRelicId, VoidRelicView,
     ZoneUnlockEvent, astral_beacon_stage_cost, astral_beacon_stage_name, format_altitude,
     format_duration_secs, format_number, format_rate,
 };
@@ -50,6 +51,13 @@ impl IdleSim {
             .map(zone_unlock_to_dict)
             .collect();
         let rings: Array<VarDictionary> = output.rings.iter().map(ring_event_to_dict).collect();
+        let updrafts: Array<VarDictionary> =
+            output.updrafts.iter().map(updraft_event_to_dict).collect();
+        let auto_collected_comets: Array<VarDictionary> = output
+            .auto_collected_comets
+            .iter()
+            .map(comet_collect_to_dict)
+            .collect();
         let milestones: Array<VarDictionary> = output
             .milestones
             .iter()
@@ -78,6 +86,8 @@ impl IdleSim {
             "triggered_pulses" => &triggered_pulses,
             "zone_unlocks" => &zone_unlocks,
             "rings" => &rings,
+            "updrafts" => &updrafts,
+            "auto_collected_comets" => &auto_collected_comets,
             "milestones" => &milestones,
             "challenges_completed" => &challenges_completed,
             "bounties_ready" => &bounties_ready,
@@ -222,6 +232,7 @@ impl IdleSim {
             "stage_two_active" => orb.stage_two_active,
             "stage_three_active" => orb.stage_three_active,
             "meteor_intensity" => f64::from(orb.meteor_intensity),
+            "in_updraft" => orb.in_updraft,
             "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
             "booster_rocket_level" => i64::from(self.sim.booster_rocket_level()),
             "orbital_drones_level" => i64::from(self.sim.orbital_drones_level()),
@@ -291,6 +302,9 @@ impl IdleSim {
             "pending_prestige_shards_formatted" => format_number(self.sim.pending_prestige_shards() as f64).as_str(),
             "prestige_min_altitude" => idle_core::PRESTIGE_MIN_ALTITUDE,
             "affordable_prestige_count" => i64::from(self.sim.affordable_prestige_count()),
+            "unlocked_constellation_count" => self.sim.unlocked_constellation_count() as i64,
+            "total_constellation_count" => ConstellationId::ALL.len() as i64,
+            "affordable_constellation_count" => i64::from(self.sim.affordable_constellation_count()),
             "affordable_research_count" => i64::from(self.sim.affordable_research_count()),
             "affordable_void_relic_count" => i64::from(self.sim.affordable_void_relic_count()),
             "can_cosmic_fold" => self.sim.can_cosmic_fold(),
@@ -316,6 +330,7 @@ impl IdleSim {
             "total_store_notifications" => i64::from(
                 self.sim.affordable_upgrade_count()
                     + self.sim.affordable_prestige_count()
+                    + self.sim.affordable_constellation_count()
                     + self.sim.affordable_void_relic_count()
                     + self.sim.affordable_research_count()
                     + self.sim.claimable_bounty_count()
@@ -540,6 +555,25 @@ impl IdleSim {
         self.sim.claim_offline_double_bonus()
     }
 
+    /// Returns UI snapshot dictionaries for all 6 permanent Starlight Constellations.
+    #[func]
+    pub fn get_constellations(&self) -> Array<VarDictionary> {
+        self.sim
+            .constellations()
+            .iter()
+            .map(constellation_to_dict)
+            .collect()
+    }
+
+    /// Permanently unlocks a Starlight Constellation by `key` using Starlight Shards.
+    #[func]
+    pub fn buy_constellation(&mut self, key: GString) -> bool {
+        let Some(id) = ConstellationId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.buy_constellation(id)
+    }
+
     /// Attempts to purchase one level of the permanent prestige upgrade identified by `key`.
     #[func]
     pub fn buy_prestige_upgrade(&mut self, key: GString) -> bool {
@@ -703,6 +737,39 @@ fn ring_event_to_dict(ring: &RingCollectEvent) -> VarDictionary {
         "energy_label" => format_gain_label(ring.energy_gained).as_str(),
         "charge_refilled" => ring.charge_refilled,
         "is_prism" => ring.is_prism,
+    }
+}
+
+fn updraft_event_to_dict(u: &UpdraftEvent) -> VarDictionary {
+    vdict! {
+        "band_index" => u.band_index as i64,
+        "altitude" => u.altitude,
+        "energy_gained" => u.energy_gained,
+        "energy_label" => format_gain_label(u.energy_gained).as_str(),
+    }
+}
+
+fn comet_collect_to_dict(ev: &CometCollectEvent) -> VarDictionary {
+    vdict! {
+        "collected" => true,
+        "reward_key" => ev.reward.as_key(),
+        "energy_gained" => ev.energy_gained,
+        "surge_secs_added" => ev.surge_secs_added,
+        "research_secs_reduced" => ev.research_secs_reduced as i64,
+        "label" => ev.label.as_str(),
+    }
+}
+
+fn constellation_to_dict(c: &ConstellationView) -> VarDictionary {
+    vdict! {
+        "key" => c.key,
+        "name" => c.name,
+        "subtitle" => c.subtitle,
+        "description" => c.description,
+        "cost_shards" => c.cost_shards as i64,
+        "cost_formatted" => c.cost_formatted.as_str(),
+        "unlocked" => c.unlocked,
+        "can_afford" => c.can_afford,
     }
 }
 

@@ -10,6 +10,7 @@ signal overdrive_requested()
 signal daily_claim_requested()
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
+signal constellation_selected(key: String)
 signal cosmic_fold_requested()
 signal void_relic_selected(key: String)
 signal challenge_start_requested(key: String)
@@ -74,6 +75,10 @@ var _prestige_btn_hover: StyleBoxFlat
 var _prestige_btn_pressed: StyleBoxFlat
 var _prestige_btn_disabled: StyleBoxFlat
 var _prestige_cards: Array[UpgradeCard] = []
+
+var _constellations_summary_label: Label
+var _constellations_list: VBoxContainer
+var _constellation_rows: Array[Dictionary] = []
 
 var _prisms_pill_label: Label
 var _cosmic_fold_status_label: Label
@@ -400,6 +405,13 @@ func _ensure_ui() -> void:
 	_prestige_card_list.add_theme_constant_override("separation", 12)
 	_prestige_vbox.add_child(_prestige_card_list)
 	_sync_prestige_card_count(6)
+
+	_prestige_vbox.add_child(_build_constellations_banner())
+	_constellations_list = VBoxContainer.new()
+	_constellations_list.name = "ConstellationsCardList"
+	_constellations_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_constellations_list.add_theme_constant_override("separation", 10)
+	_prestige_vbox.add_child(_constellations_list)
 
 	_prestige_vbox.add_child(_build_cosmic_fold_card())
 	_void_relic_list = VBoxContainer.new()
@@ -879,6 +891,115 @@ func _sync_void_relic_card_count(target_count: int) -> void:
 	while _void_relic_cards.size() > target_count:
 		var removed: UpgradeCard = _void_relic_cards.pop_back()
 		removed.queue_free()
+
+
+func _build_constellations_banner() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "ConstellationsSummaryBanner"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.11, 0.08, 0.25, 0.94),
+		Color(0.60, 0.86, 0.98, 0.76),
+		16,
+		18,
+		12
+	))
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	panel.add_child(vbox)
+
+	_constellations_summary_label = Label.new()
+	_constellations_summary_label.name = "ConstellationsSummaryLabel"
+	_constellations_summary_label.text = "✦ STARLIGHT CONSTELLATIONS  (0 / 6)"
+	_constellations_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_constellations_summary_label.add_theme_font_size_override("font_size", 18)
+	_constellations_summary_label.add_theme_color_override("font_color", Color(0.86, 0.95, 1.0, 0.98))
+	vbox.add_child(_constellations_summary_label)
+
+	var sub := Label.new()
+	sub.text = "Permanent build synergies unlocked with Starlight Shards — persist across Horizon Shifts & Cosmic Folds!"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.add_theme_font_size_override("font_size", 14)
+	sub.add_theme_color_override("font_color", Color(0.78, 0.84, 0.96, 0.86))
+	vbox.add_child(sub)
+	return panel
+
+
+func _sync_constellation_rows(target_count: int) -> void:
+	while _constellation_rows.size() < target_count:
+		var idx := _constellation_rows.size()
+		var panel := PanelContainer.new()
+		panel.name = "ConstellationCard%d" % idx
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style := _make_box_style(
+			Color(0.10, 0.06, 0.22, 0.88),
+			Color(0.48, 0.34, 0.72, 0.50),
+			16,
+			16,
+			12
+		)
+		panel.add_theme_stylebox_override("panel", style)
+
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 12)
+		panel.add_child(hbox)
+
+		var left := VBoxContainer.new()
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left.add_theme_constant_override("separation", 4)
+		hbox.add_child(left)
+
+		var name_lbl := Label.new()
+		name_lbl.add_theme_font_size_override("font_size", 19)
+		left.add_child(name_lbl)
+
+		var desc_lbl := Label.new()
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.add_theme_font_size_override("font_size", 15)
+		desc_lbl.add_theme_color_override("font_color", Color(0.82, 0.78, 0.94, 0.88))
+		left.add_child(desc_lbl)
+
+		var btn := Button.new()
+		btn.name = "ConstellationBuyButton%d" % idx
+		btn.custom_minimum_size = Vector2(138, 56)
+		btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+		btn.add_theme_font_size_override("font_size", 16)
+		var btn_ready := _make_box_style(Color(0.24, 0.14, 0.38, 0.96), Color(0.96, 0.82, 0.52, 0.94), 12, 8, 6)
+		var btn_dis := _make_box_style(Color(0.10, 0.05, 0.19, 0.78), Color(0.42, 0.26, 0.58, 0.46), 12, 8, 6)
+		btn.add_theme_stylebox_override("normal", btn_ready)
+		btn.add_theme_stylebox_override("hover", btn_ready)
+		btn.add_theme_stylebox_override("pressed", btn_ready)
+		btn.add_theme_stylebox_override("disabled", btn_dis)
+		btn.add_theme_color_override("font_color", Color(0.99, 0.94, 0.78, 1.0))
+		btn.add_theme_color_override("font_disabled_color", Color(0.74, 0.68, 0.86, 0.80))
+		btn.pressed.connect(func() -> void: _on_constellation_row_pressed(idx))
+		hbox.add_child(btn)
+
+		_constellations_list.add_child(panel)
+		_constellation_rows.append({
+			"key": "",
+			"panel": panel,
+			"style": style,
+			"name_lbl": name_lbl,
+			"desc_lbl": desc_lbl,
+			"btn": btn,
+		})
+	while _constellation_rows.size() > target_count:
+		var removed: Dictionary = _constellation_rows.pop_back()
+		(removed["panel"] as Control).queue_free()
+
+
+func _on_constellation_row_pressed(idx: int) -> void:
+	if idx >= 0 and idx < _constellation_rows.size():
+		var row: Dictionary = _constellation_rows[idx]
+		var btn: Button = row["btn"]
+		if not btn.disabled:
+			var key := String(row.get("key", ""))
+			if not key.is_empty():
+				constellation_selected.emit(key)
 
 
 func _build_cosmic_fold_card() -> PanelContainer:
@@ -1513,7 +1634,8 @@ func update_store(
 	void_relics: Array = [],
 	challenges: Array = [],
 	daily_status: Dictionary = {},
-	bounties: Array = []
+	bounties: Array = [],
+	constellations: Array = []
 ) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
@@ -1531,13 +1653,14 @@ func update_store(
 	var can_prestige := bool(hud.get("can_prestige", false))
 	var can_fold := bool(hud.get("can_cosmic_fold", false))
 	var affordable_prestige := int(hud.get("affordable_prestige_count", 0))
+	var affordable_constellations := int(hud.get("affordable_constellation_count", 0))
 	var affordable_void_relics := int(hud.get("affordable_void_relic_count", 0))
 	var affordable_research := int(hud.get("affordable_research_count", 0))
 	var can_claim_daily := bool(daily_status.get("can_claim", hud.get("can_claim_daily_reward", false)))
 	var claimable_bounties := int(hud.get("claimable_bounty_count", 0))
 	var can_build_beacon := bool(hud.get("can_build_astral_beacon", false))
 	_lab_highlight = affordable_research > 0 or can_claim_daily
-	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0 or affordable_void_relics > 0
+	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0 or affordable_constellations > 0 or affordable_void_relics > 0
 	_goals_highlight = can_build_beacon or claimable_bounties > 0
 	_refresh_tab_styles()
 
@@ -1572,6 +1695,43 @@ func update_store(
 			card_data["is_unlock"] = false
 			card_data["bulk_count"] = 1
 			_prestige_cards[i].update_data(card_data)
+
+	# Starlight Constellations section (between Starlight Prestige Upgrades and Cosmic Fold)
+	var c_unlocked := int(hud.get("unlocked_constellation_count", 0))
+	var c_total := int(hud.get("total_constellation_count", 6))
+	_constellations_summary_label.text = "✦ STARLIGHT CONSTELLATIONS  (%d / %d)" % [c_unlocked, c_total]
+	if not constellations.is_empty():
+		_sync_constellation_rows(constellations.size())
+		for i in range(constellations.size()):
+			var c: Dictionary = constellations[i]
+			var row: Dictionary = _constellation_rows[i]
+			var unlocked := bool(c.get("unlocked", false))
+			var can_afford := bool(c.get("can_afford", false))
+			row["key"] = String(c.get("key", ""))
+			var style: StyleBoxFlat = row["style"]
+			var name_lbl: Label = row["name_lbl"]
+			var desc_lbl: Label = row["desc_lbl"]
+			var btn: Button = row["btn"]
+			name_lbl.text = "%s%s  •  %s" % [
+				"✦ " if unlocked else "",
+				String(c.get("name", "")),
+				String(c.get("subtitle", "")),
+			]
+			desc_lbl.text = String(c.get("description", ""))
+			if unlocked:
+				style.bg_color = Color(0.14, 0.11, 0.28, 0.94)
+				style.border_color = Color(0.56, 0.92, 0.98, 0.86)
+				name_lbl.add_theme_color_override("font_color", Color(0.86, 0.98, 1.0, 1.0))
+				btn.text = "ACTIVE ✦"
+				btn.disabled = true
+				btn.mouse_default_cursor_shape = Control.CURSOR_ARROW
+			else:
+				style.bg_color = Color(0.11, 0.06, 0.23, 0.88) if can_afford else Color(0.09, 0.05, 0.19, 0.80)
+				style.border_color = Color(0.96, 0.82, 0.52, 0.84) if can_afford else Color(0.46, 0.30, 0.66, 0.46)
+				name_lbl.add_theme_color_override("font_color", Color(0.98, 0.90, 0.66, 1.0) if can_afford else Color(0.90, 0.86, 0.98, 0.92))
+				btn.text = "UNLOCK\n%s" % String(c.get("cost_formatted", "0 ★"))
+				btn.disabled = not can_afford
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_afford else Control.CURSOR_ARROW
 
 	# Cosmic Fold & Void Relics section
 	_prisms_pill_label.text = "◈ %s" % String(hud.get("void_prisms_formatted", "0"))
@@ -1918,6 +2078,11 @@ func get_daily_claim_button() -> Button:
 func get_bounty_count() -> int:
 	_ensure_ui()
 	return _bounty_rows.size()
+
+
+func get_constellation_count() -> int:
+	_ensure_ui()
+	return _constellation_rows.size()
 
 
 func _on_card_purchase_requested(key: String) -> void:

@@ -5,6 +5,7 @@ signal theme_selected(theme_id: int)
 signal synth_selected(synth_id: int)
 signal volume_changed(vol_linear: float)
 signal haptics_toggled(enabled: bool)
+signal ambient_toggled(enabled: bool)
 signal orb_skin_selected(skin_key: String)
 signal trail_style_selected(style_key: String)
 signal supporter_purchase_requested()
@@ -21,6 +22,7 @@ var _active_theme: int = 0
 var _active_synth: int = 0
 var _volume_linear: float = 0.85
 var _haptics_enabled: bool = true
+var _ambient_enabled: bool = true
 
 var _backdrop: ColorRect
 var _theme_buttons: Array[Button] = []
@@ -28,6 +30,7 @@ var _synth_buttons: Array[Button] = []
 var _vol_label: Label
 var _vol_slider: HSlider
 var _haptics_button: Button
+var _ambient_button: Button
 var _orb_skin_grid: GridContainer
 var _orb_skin_buttons: Array[Dictionary] = []
 var _trail_style_grid: GridContainer
@@ -210,6 +213,10 @@ func _ensure_ui() -> void:
 	_haptics_button = _make_option_button("HapticsToggleButton", "HAPTICS: ON (Perfects & Slams)")
 	_haptics_button.pressed.connect(_on_haptics_pressed)
 	audio_vbox.add_child(_haptics_button)
+
+	_ambient_button = _make_option_button("AmbientToggleButton", "AMBIENT PAD: ON (Lo-Fi Drone)")
+	_ambient_button.pressed.connect(_on_ambient_pressed)
+	audio_vbox.add_child(_ambient_button)
 
 	# 4. Lifetime Stats Card
 	var stats_card := _make_section_card("LIFETIME JOURNEY STATS")
@@ -418,6 +425,16 @@ func set_haptics_enabled(enabled: bool) -> void:
 	_refresh_option_styles()
 
 
+func set_ambient_enabled(enabled: bool) -> void:
+	_ensure_ui()
+	_ambient_enabled = enabled
+	_refresh_option_styles()
+
+
+func is_ambient_enabled() -> bool:
+	return _ambient_enabled
+
+
 func set_export_code(code: String, status_msg: String) -> void:
 	_ensure_ui()
 	_save_code_input.text = code
@@ -448,7 +465,8 @@ func update_stats(hud: Dictionary) -> void:
 		+ "Perfect Bounces: %d   •   Sky Rings: %d\n"
 		+ "Horizon Shifts: %d   •   Cosmic Folds: %d\n"
 		+ "Daily Mastery: +%d%%   •   Bounties: %d (+%d%%)\n"
-		+ "Research: %d/%d   •   Challenges: %d/%d   •   Beacon: %d/%d"
+		+ "Constellations: %d/%d   •   Research: %d/%d\n"
+		+ "Challenges: %d/%d   •   Beacon: %d/%d"
 	) % [
 		time_str,
 		String(hud.get("best_altitude_formatted", "0.0m")),
@@ -461,6 +479,8 @@ func update_stats(hud: Dictionary) -> void:
 		int(hud.get("daily_mastery_bonus_pct", 0)),
 		int(hud.get("bounties_completed_total", 0)),
 		int(hud.get("bounty_mastery_bonus_pct", 0)),
+		int(hud.get("unlocked_constellation_count", 0)),
+		int(hud.get("total_constellation_count", 6)),
 		int(hud.get("completed_research_count", 0)),
 		int(hud.get("total_research_count", 10)),
 		int(hud.get("completed_challenge_count", 0)),
@@ -607,6 +627,12 @@ func _refresh_option_styles() -> void:
 	_haptics_button.add_theme_stylebox_override("pressed", _pill_active_style)
 	_haptics_button.add_theme_color_override("font_color", Color(0.94, 0.99, 1.0, 1.0) if _haptics_enabled else Color(0.76, 0.70, 0.88, 0.84))
 
+	_ambient_button.text = "AMBIENT PAD: ON (Lo-Fi Drone)" if _ambient_enabled else "AMBIENT PAD: OFF"
+	_ambient_button.add_theme_stylebox_override("normal", _pill_active_style if _ambient_enabled else _pill_inactive_style)
+	_ambient_button.add_theme_stylebox_override("hover", _pill_active_style)
+	_ambient_button.add_theme_stylebox_override("pressed", _pill_active_style)
+	_ambient_button.add_theme_color_override("font_color", Color(0.94, 0.99, 1.0, 1.0) if _ambient_enabled else Color(0.76, 0.70, 0.88, 0.84))
+
 
 func _on_volume_slider_changed(val: float) -> void:
 	_volume_linear = clampf(val, 0.0, 1.0)
@@ -618,6 +644,12 @@ func _on_haptics_pressed() -> void:
 	_haptics_enabled = not _haptics_enabled
 	_refresh_option_styles()
 	haptics_toggled.emit(_haptics_enabled)
+
+
+func _on_ambient_pressed() -> void:
+	_ambient_enabled = not _ambient_enabled
+	_refresh_option_styles()
+	ambient_toggled.emit(_ambient_enabled)
 
 
 func _on_backdrop_gui_input(event: InputEvent) -> void:

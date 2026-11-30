@@ -15,6 +15,13 @@ const PENTATONIC_HZ := [
 
 var _player: AudioStreamPlayer
 var _muted: bool = false
+var _ambient_enabled: bool = true
+var _ambient_gain: float = 0.0
+var _altitude_mood: float = 0.0
+var _amb_phase_c: float = 0.0
+var _amb_phase_g: float = 0.0
+var _amb_phase_d: float = 0.0
+var _amb_lfo: float = 0.0
 var _volume_linear: float = 0.85
 var _instrument: int = 0 # 0 = Vapor Sine, 1 = Lo-Fi Rhodes, 2 = Dream Pad
 var _voices: Array[Dictionary] = []
@@ -58,15 +65,37 @@ func _process(delta: float) -> void:
 	if frames_available <= 0:
 		return
 
-	# Always feed silent frames when idle or muted to prevent buffer-underrun clicks
-	if _muted or _voices.is_empty():
+	# Always feed silent frames when idle and ambient pad is fully ramped down to prevent underrun clicks
+	var ambient_target := 1.0 if (_ambient_enabled and not _muted) else 0.0
+	if (_muted or (_voices.is_empty() and not _ambient_enabled)) and _ambient_gain <= 0.0005 and ambient_target <= 0.0:
+		_ambient_gain = 0.0
 		for _i in range(frames_available):
 			playback.push_frame(Vector2.ZERO)
 		return
 
 	var inv_rate := 1.0 / MIX_RATE
+	var ramp_step := 2.0 * inv_rate # 0.5s smooth click-free ramp
 	for _i in range(frames_available):
 		var sample := 0.0
+		if _ambient_gain < ambient_target:
+			_ambient_gain = minf(ambient_target, _ambient_gain + ramp_step)
+		elif _ambient_gain > ambient_target:
+			_ambient_gain = maxf(ambient_target, _ambient_gain - ramp_step)
+
+		if _ambient_gain > 0.0001:
+			_amb_lfo = fmod(_amb_lfo + TAU * 0.07 * inv_rate, TAU)
+			var breath := 0.72 + 0.28 * sin(_amb_lfo)
+			var d4_mix := 0.14 + 0.36 * _altitude_mood
+			var pad := (
+				sin(_amb_phase_c) * 0.56
+				+ sin(_amb_phase_g) * 0.30
+				+ sin(_amb_phase_d) * d4_mix * 0.28
+			) * breath * 0.030 * _ambient_gain
+			sample += pad
+			_amb_phase_c = fmod(_amb_phase_c + TAU * 130.81 * inv_rate, TAU)
+			_amb_phase_g = fmod(_amb_phase_g + TAU * 196.00 * inv_rate, TAU)
+			_amb_phase_d = fmod(_amb_phase_d + TAU * 293.66 * inv_rate, TAU)
+
 		for v_idx in range(_voices.size() - 1, -1, -1):
 			var v := _voices[v_idx]
 			var delay: float = v["delay"]
@@ -142,6 +171,18 @@ func set_muted(muted: bool) -> void:
 
 func is_muted() -> bool:
 	return _muted
+
+
+func set_ambient_enabled(enabled: bool) -> void:
+	_ambient_enabled = enabled
+
+
+func is_ambient_enabled() -> bool:
+	return _ambient_enabled
+
+
+func set_altitude_mood(mood: float) -> void:
+	_altitude_mood = clampf(mood, 0.0, 1.0)
 
 
 func set_volume_linear(vol: float) -> void:
@@ -248,6 +289,16 @@ func play_comet_chime() -> void:
 	_spawn_voice(659.25, 0.12, 0.60, 5.2, 0.14, 0.045, 0.008)
 	_spawn_voice(987.77, 0.11, 0.66, 4.8, 0.12, 0.090, 0.010)
 	_spawn_voice(1174.66, 0.10, 0.74, 4.4, 0.10, 0.135, 0.010)
+
+
+func play_updraft_swell(band_index: int) -> void:
+	if _muted:
+		return
+	# Velvety rising harmonic fifth transposed smoothly by updraft band index
+	var idx := clampi(band_index, 0, 5)
+	var ratio := pow(2.0, float(idx * 2) / 12.0)
+	_spawn_voice(220.00 * ratio, 0.11, 0.62, 4.4, 0.12, 0.000, 0.028, 293.66 * ratio)
+	_spawn_voice(329.63 * ratio, 0.10, 0.68, 4.0, 0.14, 0.050, 0.032, 440.00 * ratio)
 
 
 func play_zone_discovery(zone_index: int) -> void:
