@@ -1,5 +1,7 @@
 //! Pure-Rust simulation engine for Cosmic Pulse (zero Godot dependencies).
 
+pub mod bounties;
+pub mod cosmetics;
 pub mod economy;
 pub mod endgame;
 pub mod format;
@@ -7,6 +9,12 @@ pub mod physics;
 pub mod research;
 pub mod save;
 
+pub use bounties::{
+    ACTIVE_BOUNTY_SLOTS, ActiveBounty, BOUNTY_RNG_SEED, BountyClaimReport, BountyKind,
+    BountyReadyEvent, BountyRollContext, BountyView, MAX_BOUNTY_MASTERY_STACKS,
+    bounty_mastery_multiplier, snap_nice_altitude,
+};
+pub use cosmetics::{CosmeticUnlockContext, OrbSkinId, OrbSkinView, TrailStyleId, TrailStyleView};
 pub use economy::{
     BASE_MAX_CHARGE, BulkMode, FlightCore, MilestoneId, MilestoneUnlockEvent, MilestoneView,
     OFFLINE_MAX_SECS, OFFLINE_MIN_SECS, OfflineReport, PRESTIGE_MIN_ALTITUDE, PrestigeUpgradeId,
@@ -100,6 +108,14 @@ pub struct Simulation {
     daily_streak: u32,
     last_daily_claim_day: u64,
     daily_mastery_stacks: u32,
+    active_bounties: Vec<ActiveBounty>,
+    bounties_completed_total: u64,
+    bounty_rng_state: u64,
+    bounty_next_id: u64,
+    pending_bounties_ready: Vec<BountyReadyEvent>,
+    active_orb_skin: OrbSkinId,
+    active_trail_style: TrailStyleId,
+    supporter_pack_owned: bool,
     last_clock_unix_secs: u64,
     last_offline_energy_gained: f64,
     total_playtime_secs: f64,
@@ -125,7 +141,7 @@ impl Simulation {
         let prestige_upgrades = PrestigeUpgradeState::default();
         let active_core = FlightCore::default();
         let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core, active_core);
-        Self {
+        let mut sim = Self {
             chamber_mode: ChamberMode::SkyClimb,
             energy: 0.0,
             total_energy: 0.0,
@@ -179,6 +195,14 @@ impl Simulation {
             daily_streak: 0,
             last_daily_claim_day: 0,
             daily_mastery_stacks: 0,
+            active_bounties: Vec::with_capacity(ACTIVE_BOUNTY_SLOTS),
+            bounties_completed_total: 0,
+            bounty_rng_state: BOUNTY_RNG_SEED,
+            bounty_next_id: 1,
+            pending_bounties_ready: Vec::new(),
+            active_orb_skin: OrbSkinId::default(),
+            active_trail_style: TrailStyleId::default(),
+            supporter_pack_owned: false,
             last_clock_unix_secs: 0,
             last_offline_energy_gained: 0.0,
             total_playtime_secs: 0.0,
@@ -195,7 +219,9 @@ impl Simulation {
             auto_pulse_cooldown: 0.0,
             last_saved_unix_secs: 0,
             last_eps_snapshot: 0.0,
-        }
+        };
+        sim.ensure_active_bounties();
+        sim
     }
 
     /// Advances physics, auto-thruster pulses, orbital drones, sky rings, Starlight Comets,
@@ -360,13 +386,18 @@ impl Simulation {
         };
 
         self.run_best_altitude = self.run_best_altitude.max(self.orb.current_peak);
+        if self.orb.current_peak > 0.0 {
+            self.advance_bounties_max(BountyKind::ReachAltitude, self.orb.current_peak);
+        }
         for peak in &phys.peaks {
             self.run_best_altitude = self.run_best_altitude.max(peak.altitude);
+            self.advance_bounties_max(BountyKind::ReachAltitude, peak.altitude);
         }
 
         for ring in &phys.rings {
             self.total_rings_collected = self.total_rings_collected.saturating_add(1);
             self.add_energy(ring.energy_gained);
+            self.advance_bounties_add(BountyKind::CollectRings, 1.0);
         }
 
         for landing in &phys.landings {
@@ -377,6 +408,11 @@ impl Simulation {
             self.lifetime_bounces = self.lifetime_bounces.saturating_add(1);
             self.last_arc_eps = landing.energy_gained / self.arc_elapsed_secs.max(1.5);
             self.arc_elapsed_secs = 0.0;
+            self.advance_bounties_add(BountyKind::LandBounces, 1.0);
+            self.advance_bounties_max(BountyKind::ReachAltitude, landing.peak_altitude);
+            if landing.meteor_multiplier >= 1.4 {
+                self.advance_bounties_add(BountyKind::MeteorSlams, 1.0);
+            }
         }
         self.fold_best_altitude = self.fold_best_altitude.max(self.run_best_altitude);
 
@@ -432,6 +468,7 @@ impl Simulation {
         }
 
         let milestones = self.evaluate_milestones();
+        let bounties_ready = std::mem::take(&mut self.pending_bounties_ready);
 
         StepOutput {
             landings: phys.landings,
@@ -442,6 +479,7 @@ impl Simulation {
             rings: phys.rings,
             milestones,
             challenges_completed,
+            bounties_ready,
             auto_bought,
             rocket_ignited: phys.rocket_ignited,
             stage_two_ignited: phys.stage_two_ignited,
@@ -608,6 +646,7 @@ impl Simulation {
     pub fn collect_comet(&mut self) -> Option<CometCollectEvent> {
         let comet = self.active_comet.take()?;
         self.comet_cooldown_secs = self.roll_comet_cooldown();
+        self.advance_bounties_add(BountyKind::CatchComets, 1.0);
 
         let cache_burst = |sim: &Simulation, secs: f64| -> f64 {
             let eps_based = sim.energy_per_sec().max(sim.drone_eps()) * secs;
@@ -704,6 +743,7 @@ impl Simulation {
             self.perfect_bounces_total = self.perfect_bounces_total.saturating_add(1);
             self.bounce_streak = self.bounce_streak.saturating_add(1);
             self.best_streak = self.best_streak.max(self.bounce_streak);
+            self.advance_bounties_add(BountyKind::PerfectBounces, 1.0);
         }
 
         self.orb.charge = (self.orb.charge - 1.0).max(0.0);
@@ -1348,7 +1388,9 @@ impl Simulation {
             return OfflineReport::default();
         }
 
-        let offline_cap = if self.has_research(ResearchId::OfflineVault) {
+        let offline_cap = if self.supporter_pack_owned {
+            24 * 3600
+        } else if self.has_research(ResearchId::OfflineVault) {
             OFFLINE_MAX_SECS + 4 * 3600
         } else {
             OFFLINE_MAX_SECS
@@ -1359,6 +1401,7 @@ impl Simulation {
         } else {
             1.0
         };
+        let supporter_offline_mult = if self.supporter_pack_owned { 2.0 } else { 1.0 };
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
         let perm_global = self.permanent_global_energy_multiplier();
         let base_drone_eps = self
@@ -1387,7 +1430,8 @@ impl Simulation {
         let offline_rate = ((self.last_eps_snapshot * 0.55)
             .max(base_drone_eps + auto_baseline_eps))
             * self.active_core.offline_mult()
-            * offline_research_mult;
+            * offline_research_mult
+            * supporter_offline_mult;
         let gained = offline_rate * (capped_secs as f64);
         if !gained.is_finite() || gained <= 0.0 {
             return OfflineReport::default();
@@ -1406,8 +1450,13 @@ impl Simulation {
         self.energy += gained;
         self.total_energy += gained;
         self.run_total_energy += gained;
-        self.last_eps_snapshot = offline_rate;
-        self.last_offline_energy_gained = gained;
+        self.last_eps_snapshot = offline_rate / supporter_offline_mult;
+        // Supporter Pack already applies ad-free 2x offline automatically
+        self.last_offline_energy_gained = if self.supporter_pack_owned {
+            0.0
+        } else {
+            gained
+        };
 
         OfflineReport {
             elapsed_secs: capped_secs,
@@ -1505,11 +1554,8 @@ impl Simulation {
     }
 
     pub fn max_research_slots(&self) -> usize {
-        if self.has_research(ResearchId::LabMultiplexer) {
-            2
-        } else {
-            1
-        }
+        1 + usize::from(self.has_research(ResearchId::LabMultiplexer))
+            + usize::from(self.supporter_pack_owned)
     }
 
     pub fn active_research_count(&self) -> usize {
@@ -1687,6 +1733,258 @@ impl Simulation {
         }
     }
 
+    fn bounty_roll_context(&self) -> BountyRollContext {
+        BountyRollContext {
+            lifetime_bounces: self.lifetime_bounces.max(self.total_bounces),
+            best_altitude: self.orb.best_altitude,
+            run_best_altitude: self.run_best_altitude,
+            trampoline_level: self.upgrades.trampoline,
+        }
+    }
+
+    fn ensure_active_bounties(&mut self) {
+        let mut seen = HashSet::new();
+        self.active_bounties.retain(|b| seen.insert(b.kind));
+        while self.active_bounties.len() < ACTIVE_BOUNTY_SLOTS {
+            let existing: Vec<BountyKind> = self.active_bounties.iter().map(|b| b.kind).collect();
+            let ctx = self.bounty_roll_context();
+            let b = bounties::roll_bounty(
+                &mut self.bounty_rng_state,
+                &mut self.bounty_next_id,
+                ctx,
+                &existing,
+            );
+            self.active_bounties.push(b);
+        }
+    }
+
+    fn advance_bounties_add(&mut self, kind: BountyKind, delta: f64) {
+        if !delta.is_finite() || delta <= 0.0 {
+            return;
+        }
+        for (slot, b) in self.active_bounties.iter_mut().enumerate() {
+            if b.kind != kind {
+                continue;
+            }
+            let was_complete = b.is_complete();
+            b.progress = (b.progress + delta).min(b.target);
+            if !was_complete && b.is_complete() && !b.ready_notified {
+                b.ready_notified = true;
+                self.pending_bounties_ready.push(BountyReadyEvent {
+                    slot,
+                    title: b.title(),
+                });
+            }
+        }
+    }
+
+    fn advance_bounties_max(&mut self, kind: BountyKind, value: f64) {
+        if !value.is_finite() || value <= 0.0 {
+            return;
+        }
+        for (slot, b) in self.active_bounties.iter_mut().enumerate() {
+            if b.kind != kind {
+                continue;
+            }
+            let was_complete = b.is_complete();
+            if value > b.progress {
+                b.progress = value.min(b.target);
+            }
+            if !was_complete && b.is_complete() && !b.ready_notified {
+                b.ready_notified = true;
+                self.pending_bounties_ready.push(BountyReadyEvent {
+                    slot,
+                    title: b.title(),
+                });
+            }
+        }
+    }
+
+    fn bounty_reward_energy(&self, kind: BountyKind) -> f64 {
+        let secs = kind.reward_secs();
+        let eps_based = self.energy_per_sec().max(self.drone_eps()) * secs;
+        let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
+        let tier_floor = self.upgrades.impact_base_value()
+            * 22.0
+            * zone_mult
+            * self.permanent_global_energy_multiplier();
+        eps_based.max(tier_floor)
+    }
+
+    /// Permanent Energy multiplier from completed Cosmic Bounties (`+5%` per 5 bounties, up to `2.0x`).
+    pub fn bounty_mastery_multiplier(&self) -> f64 {
+        bounty_mastery_multiplier(self.bounties_completed_total)
+    }
+
+    pub fn bounties_completed_total(&self) -> u64 {
+        self.bounties_completed_total
+    }
+
+    pub fn claimable_bounty_count(&self) -> u32 {
+        self.active_bounties
+            .iter()
+            .filter(|b| b.is_complete())
+            .count() as u32
+    }
+
+    /// Returns read-only UI snapshots for all 3 active Cosmic Bounties.
+    pub fn bounties(&self) -> Vec<BountyView> {
+        self.active_bounties
+            .iter()
+            .enumerate()
+            .map(|(slot, b)| b.view(slot, self.bounty_reward_energy(b.kind)))
+            .collect()
+    }
+
+    /// Claims a completed Cosmic Bounty at `slot`, awarding Energy, every-3rd-bounty bonus,
+    /// Bounty Mastery progress, and immediately rolling a fresh non-duplicate contract.
+    pub fn claim_bounty(&mut self, slot: usize) -> BountyClaimReport {
+        if slot >= self.active_bounties.len() || !self.active_bounties[slot].is_complete() {
+            return BountyClaimReport::default();
+        }
+        let kind = self.active_bounties[slot].kind;
+        let energy_gained = self.bounty_reward_energy(kind);
+        self.energy += energy_gained;
+        self.total_energy += energy_gained;
+        self.run_total_energy += energy_gained;
+
+        self.bounties_completed_total = self.bounties_completed_total.saturating_add(1);
+
+        let mut bonus_research_secs = 0_u64;
+        let mut bonus_overdrive_secs = 0.0_f64;
+        if self.bounties_completed_total.is_multiple_of(3) {
+            if !self.active_research.is_empty() {
+                bonus_research_secs = 600;
+                for act in &mut self.active_research {
+                    act.duration_secs = act.duration_secs.saturating_sub(bonus_research_secs);
+                }
+            } else {
+                bonus_overdrive_secs = 900.0;
+                self.activate_overdrive(bonus_overdrive_secs);
+            }
+        }
+
+        let other_kinds: Vec<BountyKind> = self
+            .active_bounties
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != slot)
+            .map(|(_, b)| b.kind)
+            .collect();
+        let ctx = self.bounty_roll_context();
+        let replacement = bounties::roll_bounty(
+            &mut self.bounty_rng_state,
+            &mut self.bounty_next_id,
+            ctx,
+            &other_kinds,
+        );
+        self.active_bounties[slot] = replacement;
+
+        let summary = if bonus_research_secs > 0 {
+            format!(
+                "BOUNTY CLAIMED: +{} ⚡ • LAB -10m!",
+                format_number(energy_gained)
+            )
+        } else if bonus_overdrive_secs > 0.0 {
+            format!(
+                "BOUNTY CLAIMED: +{} ⚡ • +15m OVERDRIVE!",
+                format_number(energy_gained)
+            )
+        } else {
+            format!("BOUNTY CLAIMED: +{} ⚡", format_number(energy_gained))
+        };
+
+        BountyClaimReport {
+            claimed: true,
+            slot,
+            energy_gained,
+            bonus_research_secs,
+            bonus_overdrive_secs,
+            bounties_completed_total: self.bounties_completed_total,
+            summary,
+        }
+    }
+
+    fn cosmetic_unlock_context(&self) -> CosmeticUnlockContext {
+        CosmeticUnlockContext {
+            best_altitude: self.orb.best_altitude,
+            total_rings_collected: self.total_rings_collected,
+            perfect_bounces_total: self.perfect_bounces_total,
+            bounties_completed_total: self.bounties_completed_total,
+            cosmic_fold_count: self.cosmic_fold_count,
+            astral_beacon_stage: self.astral_beacon_stage,
+            daily_mastery_stacks: self.daily_mastery_stacks,
+            lifetime_bounces: self.lifetime_bounces.max(self.total_bounces),
+            lifetime_prestiges: self.lifetime_prestiges.max(self.prestige_count),
+            completed_challenge_count: self.completed_challenges.len(),
+            supporter_pack_owned: self.supporter_pack_owned,
+        }
+    }
+
+    pub fn active_orb_skin(&self) -> OrbSkinId {
+        self.active_orb_skin
+    }
+
+    pub fn active_trail_style(&self) -> TrailStyleId {
+        self.active_trail_style
+    }
+
+    pub fn orb_skins(&self) -> Vec<OrbSkinView> {
+        let ctx = self.cosmetic_unlock_context();
+        OrbSkinId::ALL
+            .iter()
+            .map(|&id| OrbSkinView {
+                id,
+                key: id.as_key(),
+                name: id.name(),
+                unlock_hint: id.unlock_hint(),
+                unlocked: id.is_unlocked(ctx),
+                equipped: self.active_orb_skin == id,
+            })
+            .collect()
+    }
+
+    pub fn trail_styles(&self) -> Vec<TrailStyleView> {
+        let ctx = self.cosmetic_unlock_context();
+        TrailStyleId::ALL
+            .iter()
+            .map(|&id| TrailStyleView {
+                id,
+                key: id.as_key(),
+                name: id.name(),
+                unlock_hint: id.unlock_hint(),
+                unlocked: id.is_unlocked(ctx),
+                equipped: self.active_trail_style == id,
+            })
+            .collect()
+    }
+
+    pub fn equip_orb_skin(&mut self, id: OrbSkinId) -> bool {
+        if !id.is_unlocked(self.cosmetic_unlock_context()) {
+            return false;
+        }
+        self.active_orb_skin = id;
+        true
+    }
+
+    pub fn equip_trail_style(&mut self, id: TrailStyleId) -> bool {
+        if !id.is_unlocked(self.cosmetic_unlock_context()) {
+            return false;
+        }
+        self.active_trail_style = id;
+        true
+    }
+
+    /// Whether the one-time Cosmic Supporter Pack entitlement is owned.
+    pub fn supporter_pack_owned(&self) -> bool {
+        self.supporter_pack_owned
+    }
+
+    /// Sets the Cosmic Supporter Pack entitlement (from native store purchase / restore).
+    pub fn set_supporter_pack_owned(&mut self, owned: bool) {
+        self.supporter_pack_owned = owned;
+    }
+
     /// Activates or extends `+50% Overdrive Energy` boost (capped at 8 hours).
     pub fn activate_overdrive(&mut self, duration_secs: f64) {
         if duration_secs.is_finite() && duration_secs > 0.0 {
@@ -1757,6 +2055,7 @@ impl Simulation {
             * self.challenge_energy_multiplier()
             * self.astral_beacon_multiplier()
             * self.daily_mastery_multiplier()
+            * self.bounty_mastery_multiplier()
     }
 
     fn global_energy_multiplier(&self) -> f64 {
@@ -2110,6 +2409,11 @@ impl Simulation {
             daily_streak: self.daily_streak,
             last_daily_claim_day: self.last_daily_claim_day,
             daily_mastery_stacks: self.daily_mastery_stacks,
+            active_bounties: self.active_bounties.clone(),
+            bounties_completed_total: self.bounties_completed_total,
+            active_orb_skin: self.active_orb_skin,
+            active_trail_style: self.active_trail_style,
+            supporter_pack_owned: self.supporter_pack_owned,
             total_playtime_secs: self.total_playtime_secs,
             void_prisms: self.void_prisms,
             cosmic_fold_count: self.cosmic_fold_count,
@@ -2177,6 +2481,7 @@ impl Simulation {
             .filter_map(|k| ChallengeId::from_key(k))
             .collect();
 
+        let max_bounty_id = data.active_bounties.iter().map(|b| b.id).max().unwrap_or(0);
         let mut sim = Self {
             chamber_mode: data.chamber_mode,
             energy: data.energy,
@@ -2243,6 +2548,15 @@ impl Simulation {
             daily_streak: data.daily_streak,
             last_daily_claim_day: data.last_daily_claim_day,
             daily_mastery_stacks: data.daily_mastery_stacks,
+            active_bounties: data.active_bounties,
+            bounties_completed_total: data.bounties_completed_total,
+            bounty_rng_state: BOUNTY_RNG_SEED
+                .wrapping_add(data.bounties_completed_total.wrapping_mul(0x9E37_79B9)),
+            bounty_next_id: max_bounty_id.saturating_add(1),
+            pending_bounties_ready: Vec::new(),
+            active_orb_skin: data.active_orb_skin,
+            active_trail_style: data.active_trail_style,
+            supporter_pack_owned: data.supporter_pack_owned,
             last_clock_unix_secs: data.last_saved_unix_secs,
             last_offline_energy_gained: 0.0,
             total_playtime_secs: data.total_playtime_secs,
@@ -2260,6 +2574,14 @@ impl Simulation {
             last_saved_unix_secs: data.last_saved_unix_secs,
             last_eps_snapshot: data.last_eps_snapshot,
         };
+        let cos_ctx = sim.cosmetic_unlock_context();
+        if !sim.active_orb_skin.is_unlocked(cos_ctx) {
+            sim.active_orb_skin = OrbSkinId::default();
+        }
+        if !sim.active_trail_style.is_unlocked(cos_ctx) {
+            sim.active_trail_style = TrailStyleId::default();
+        }
+        sim.ensure_active_bounties();
         sim.evaluate_milestones();
         Ok(sim)
     }
@@ -2999,5 +3321,319 @@ mod tests {
         assert!(sim.affordable_research_count() >= 1);
         sim.void_prisms = 5;
         assert!(sim.affordable_void_relic_count() >= 1);
+    }
+
+    #[test]
+    fn cosmic_bounties_progress_claim_mastery_and_no_duplicates() {
+        let mut sim = Simulation::new();
+        let initial = sim.bounties();
+        assert_eq!(initial.len(), ACTIVE_BOUNTY_SLOTS);
+        let kinds: HashSet<&str> = initial.iter().map(|b| b.kind_key).collect();
+        assert_eq!(
+            kinds.len(),
+            ACTIVE_BOUNTY_SLOTS,
+            "3 active bounties must have distinct kinds"
+        );
+
+        // Force slot 0 to LandBounces(3) and verify live progress + BountyReadyEvent + claim
+        sim.active_bounties[0] = ActiveBounty {
+            id: 900,
+            kind: BountyKind::LandBounces,
+            target: 3.0,
+            progress: 0.0,
+            ready_notified: false,
+        };
+        sim.active_bounties[1] = ActiveBounty {
+            id: 901,
+            kind: BountyKind::ReachAltitude,
+            target: 20.0,
+            progress: 0.0,
+            ready_notified: false,
+        };
+        sim.active_bounties[2] = ActiveBounty {
+            id: 902,
+            kind: BountyKind::CatchComets,
+            target: 1.0,
+            progress: 0.0,
+            ready_notified: false,
+        };
+
+        // Cannot claim incomplete bounty
+        assert!(!sim.claim_bounty(0).claimed);
+
+        // Land 3 bounces -> slot 0 emits BountyReadyEvent once
+        let mut ready_events = 0;
+        for _ in 0..3 {
+            sim.tap();
+            for _ in 0..240 {
+                let out = sim.step(1.0 / 60.0);
+                ready_events += out.bounties_ready.iter().filter(|e| e.slot == 0).count();
+                if !out.landings.is_empty() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            ready_events, 1,
+            "BountyReadyEvent should emit exactly once on completion"
+        );
+        assert_eq!(sim.claimable_bounty_count(), 1);
+
+        // Claim 1st & 2nd bounties, then 3rd bounty triggers every-3rd bonus (-10m Lab or +15m Overdrive)
+        let rep1 = sim.claim_bounty(0);
+        assert!(rep1.claimed && rep1.energy_gained > 0.0);
+        assert_eq!(rep1.bounties_completed_total, 1);
+
+        // Ensure replacement maintains 3 unique kinds
+        let after_kinds: HashSet<BountyKind> = sim.active_bounties.iter().map(|b| b.kind).collect();
+        assert_eq!(after_kinds.len(), ACTIVE_BOUNTY_SLOTS);
+
+        // Complete CatchComets via collect_comet()
+        sim.active_comet = Some(CometState {
+            id: 77,
+            reward: CometRewardKind::StarlightCache,
+            elapsed: 1.0,
+            duration: COMET_DURATION_SECS,
+            y_frac: 0.3,
+            left_to_right: true,
+        });
+        assert!(sim.collect_comet().is_some());
+        let rep2 = sim.claim_bounty(2);
+        assert!(rep2.claimed && rep2.bounties_completed_total == 2);
+
+        // 3rd bounty with active research shaves 600s off Lab timer
+        seed_energy(&mut sim, 10_000.0);
+        let t0 = 1_800_000_000_u64;
+        assert!(sim.start_research(ResearchId::OfflineVault, t0)); // 900s
+        sim.active_bounties[1].progress = sim.active_bounties[1].target;
+        let rep3 = sim.claim_bounty(1);
+        assert!(rep3.claimed && rep3.bounties_completed_total == 3);
+        assert_eq!(rep3.bonus_research_secs, 600);
+        assert_eq!(sim.active_research[0].duration_secs, 300);
+
+        // 5 completed bounties grants +5% permanent Bounty Mastery
+        sim.bounties_completed_total = 4;
+        sim.active_bounties[0].progress = sim.active_bounties[0].target;
+        let rep5 = sim.claim_bounty(0);
+        assert_eq!(rep5.bounties_completed_total, 5);
+        assert!((sim.bounty_mastery_multiplier() - 1.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn orb_skins_and_trail_styles_unlock_gating_and_persistence() {
+        let mut sim = Simulation::new();
+        assert_eq!(sim.orb_skins().len(), 6);
+        assert_eq!(sim.trail_styles().len(), 4);
+        assert_eq!(sim.active_orb_skin(), OrbSkinId::VaporPulse);
+        assert_eq!(sim.active_trail_style(), TrailStyleId::SilkRibbon);
+
+        // Locked cosmetics cannot be equipped
+        assert!(!sim.equip_orb_skin(OrbSkinId::SakuraBloom));
+        assert!(!sim.equip_orb_skin(OrbSkinId::PrismFacet));
+        assert!(!sim.equip_orb_skin(OrbSkinId::SolarHalo));
+        assert!(!sim.equip_orb_skin(OrbSkinId::VoidEclipse));
+        assert!(!sim.equip_orb_skin(OrbSkinId::AstralCrown));
+        assert!(!sim.equip_trail_style(TrailStyleId::StarlightBeads));
+        assert!(!sim.equip_trail_style(TrailStyleId::PrismHelix));
+        assert!(!sim.equip_trail_style(TrailStyleId::NebulaMist));
+
+        // Meet unlock conditions & equip
+        sim.orb.best_altitude = 120.0;
+        sim.total_rings_collected = 25;
+        sim.perfect_bounces_total = 15;
+        sim.cosmic_fold_count = 1;
+        sim.daily_mastery_stacks = 1;
+        sim.lifetime_bounces = 25;
+        sim.lifetime_prestiges = 1;
+        sim.completed_challenges.insert(ChallengeId::AfkAscent);
+
+        assert!(sim.equip_orb_skin(OrbSkinId::SakuraBloom));
+        assert!(sim.equip_orb_skin(OrbSkinId::PrismFacet));
+        assert!(sim.equip_orb_skin(OrbSkinId::SolarHalo));
+        assert!(sim.equip_orb_skin(OrbSkinId::VoidEclipse));
+        assert!(sim.equip_orb_skin(OrbSkinId::AstralCrown));
+        assert!(sim.equip_trail_style(TrailStyleId::StarlightBeads));
+        assert!(sim.equip_trail_style(TrailStyleId::PrismHelix));
+        assert!(sim.equip_trail_style(TrailStyleId::NebulaMist));
+
+        let json = sim.to_save_json_at(1_800_000_000).expect("save cosmetics");
+        let restored = Simulation::from_save_json(&json).expect("load cosmetics");
+        assert_eq!(restored.active_orb_skin(), OrbSkinId::AstralCrown);
+        assert_eq!(restored.active_trail_style(), TrailStyleId::NebulaMist);
+    }
+
+    #[test]
+    fn supporter_pack_perks_lab_slot_24h_2x_offline_and_cosmetics() {
+        let mut base = Simulation::new();
+        assert!(!base.supporter_pack_owned());
+        assert_eq!(base.max_research_slots(), 1);
+        seed_energy(&mut base, 1_000_000.0);
+        assert!(base.buy_upgrade(UpgradeId::Trampoline));
+        assert!(base.buy_upgrade(UpgradeId::AutoPulse));
+        assert!(base.buy_upgrade(UpgradeId::OrbitalDrones));
+        base.run_best_altitude = 500.0;
+        base.orb.best_altitude = 500.0;
+        base.last_saved_unix_secs = 1_700_000_000;
+        base.last_eps_snapshot = 0.0;
+
+        let mut supporter = base.clone();
+        supporter.set_supporter_pack_owned(true);
+
+        // 1. +1 Research Lab slot (2 base, 3 with LabMultiplexer)
+        assert_eq!(supporter.max_research_slots(), 2);
+        supporter
+            .completed_research
+            .insert(ResearchId::LabMultiplexer);
+        assert_eq!(supporter.max_research_slots(), 3);
+
+        // 2. All Orb Skins & Trail Styles immediately unlocked
+        assert!(supporter.orb_skins().iter().all(|s| s.unlocked));
+        assert!(supporter.trail_styles().iter().all(|t| t.unlocked));
+        assert!(supporter.equip_orb_skin(OrbSkinId::VoidEclipse));
+        assert!(supporter.equip_trail_style(TrailStyleId::PrismHelix));
+
+        // 3. 24h offline cap + automatic 2.0x multiplier (over 20h offline: base caps at 8h, supporter gets full 20h * 2x)
+        let after_20h = 1_700_000_000 + 20 * 3600;
+        let rep_base = base.claim_offline_earnings(after_20h);
+        let rep_sup = supporter.claim_offline_earnings(after_20h);
+        assert_eq!(rep_base.elapsed_secs, 8 * 3600);
+        assert_eq!(rep_sup.elapsed_secs, 20 * 3600);
+        let expected_ratio = (20.0 / 8.0) * 2.0;
+        let actual_ratio = rep_sup.energy_gained / rep_base.energy_gained;
+        assert!(
+            (actual_ratio - expected_ratio).abs() < 1e-3,
+            "expected supporter 20h 2x ratio {expected_ratio:.2}, got {actual_ratio:.2}"
+        );
+        // Supporter cannot double again on top of automatic 2x
+        assert_eq!(supporter.claim_offline_double_bonus(), 0.0);
+
+        // Persists cleanly across save/load
+        let json = supporter
+            .to_save_json_at(after_20h)
+            .expect("save supporter");
+        let restored = Simulation::from_save_json(&json).expect("load supporter");
+        assert!(restored.supporter_pack_owned());
+        assert_eq!(restored.active_orb_skin(), OrbSkinId::VoidEclipse);
+    }
+
+    #[test]
+    fn progression_pacing_early_mid_late_cliffs_and_no_dead_zones() {
+        // Act I: 5 minutes of active tapping + buying cheapest upgrades cleanly unlocks Trampoline
+        let mut act1 = Simulation::new();
+        for _step in 0..(5 * 60 * 30) {
+            if act1.orb().charge >= 1.0
+                && (act1.orb().velocity_y >= 0.0 || act1.orb().altitude <= 0.01)
+            {
+                act1.tap();
+            }
+            act1.step(1.0 / 30.0);
+            for id in [
+                UpgradeId::Trampoline,
+                UpgradeId::TapThrust,
+                UpgradeId::ImpactValue,
+                UpgradeId::PulseCharge,
+            ] {
+                if act1.upgrades().iter().any(|u| u.id == id && u.can_afford) {
+                    act1.buy_upgrade(id);
+                }
+            }
+        }
+        assert!(
+            act1.trampoline_level() >= 1,
+            "Act I 5-min active play should unlock Vapor Trampoline"
+        );
+        assert!(
+            act1.lifetime_best_altitude() >= 25.0,
+            "Act I 5-min active play should climb past 25m Sky Ring, got {:.1}m",
+            act1.lifetime_best_altitude()
+        );
+
+        // Act I -> II: Mid-game rocket + Stage-2 build cleanly crosses 2.5km Horizon Shift gate
+        let mut act2 = Simulation::new();
+        act2.upgrades.trampoline = 5;
+        act2.upgrades.tap_thrust = 6;
+        act2.upgrades.pulse_charge = 4;
+        act2.upgrades.impact_value = 5;
+        act2.upgrades.auto_pulse = 3;
+        act2.upgrades.booster_rocket = 4;
+        act2.upgrades.stage_two_booster = 3;
+        act2.orb.max_charge = act2.effective_max_charge();
+        act2.orb.charge = act2.orb.max_charge as f64;
+        for _ in 0..1200 {
+            act2.step(1.0 / 30.0);
+        }
+        assert!(
+            act2.can_prestige(),
+            "Act I->II Stage-2 rocket build should reach 2.5km prestige gate, got {:.1}m",
+            act2.run_best_altitude()
+        );
+
+        // Act III: Endgame Cosmic Fold + Warp Drive + Stage-3 Warp cleanly reaches 10Gm Infinite Vapor
+        let mut act3 = Simulation::new();
+        act3.upgrades.trampoline = 12;
+        act3.upgrades.tap_thrust = 18;
+        act3.upgrades.pulse_charge = 10;
+        act3.upgrades.auto_pulse = 8;
+        act3.upgrades.booster_rocket = 12;
+        act3.upgrades.stage_two_booster = 10;
+        act3.upgrades.stage_three_warp = 16;
+        act3.prestige_upgrades.warp_thrust = 28;
+        act3.completed_research.insert(ResearchId::CryoThrusters);
+        act3.completed_research.insert(ResearchId::WarpCooling);
+        act3.active_core = FlightCore::Slam;
+        act3.orb.max_charge = act3.effective_max_charge();
+        act3.orb.charge = act3.orb.max_charge as f64;
+        for _ in 0..900 {
+            act3.step(1.0 / 30.0);
+        }
+        assert!(
+            act3.lifetime_best_altitude() >= ASTRAL_BEACON_FINAL_ALTITUDE,
+            "Act III endgame build should reach 10Gm Infinite Vapor, got {}",
+            format_altitude(act3.lifetime_best_altitude())
+        );
+    }
+
+    #[test]
+    fn m10_backward_compatible_save_migration() {
+        // v5 pre-M10 save without bounties/cosmetics/supporter fields loads cleanly with defaults & 3 bounties
+        let pre_m10_save = r#"{
+            "version": 5,
+            "chamber_mode": "SkyClimb",
+            "energy": 2500.0,
+            "total_energy": 5000.0,
+            "total_bounces": 30,
+            "best_altitude": 150.0,
+            "run_best_altitude": 150.0,
+            "run_total_energy": 5000.0,
+            "trampoline": 2,
+            "tap_thrust": 2,
+            "pulse_charge": 1,
+            "impact_value": 2,
+            "auto_pulse": 1,
+            "booster_rocket": 0,
+            "starlight_shards": 0,
+            "prestige_count": 0,
+            "warp_thrust": 0,
+            "starlight_yield": 0,
+            "hyper_core": 0,
+            "meteor_mastery": 0
+        }"#;
+        let sim = Simulation::from_save_json(pre_m10_save).expect("pre-m10 migration");
+        assert_eq!(sim.bounties().len(), ACTIVE_BOUNTY_SLOTS);
+        assert_eq!(sim.bounties_completed_total(), 0);
+        assert_eq!(sim.active_orb_skin(), OrbSkinId::VaporPulse);
+        assert_eq!(sim.active_trail_style(), TrailStyleId::SilkRibbon);
+        assert!(!sim.supporter_pack_owned());
+        // SakuraBloom unlocked via migrated best_altitude >= 100m, StarlightBeads via lifetime_bounces >= 25
+        assert!(
+            sim.orb_skins()
+                .iter()
+                .any(|s| s.id == OrbSkinId::SakuraBloom && s.unlocked)
+        );
+        assert!(
+            sim.trail_styles()
+                .iter()
+                .any(|t| t.id == TrailStyleId::StarlightBeads && t.unlocked)
+        );
     }
 }

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounties::ActiveBounty;
+use crate::cosmetics::{OrbSkinId, TrailStyleId};
 use crate::economy::FlightCore;
 use crate::endgame::ChallengeId;
 use crate::physics::ChamberMode;
@@ -100,6 +102,16 @@ pub struct SaveData {
     #[serde(default)]
     pub daily_mastery_stacks: u32,
     #[serde(default)]
+    pub active_bounties: Vec<ActiveBounty>,
+    #[serde(default)]
+    pub bounties_completed_total: u64,
+    #[serde(default)]
+    pub active_orb_skin: OrbSkinId,
+    #[serde(default)]
+    pub active_trail_style: TrailStyleId,
+    #[serde(default)]
+    pub supporter_pack_owned: bool,
+    #[serde(default)]
     pub total_playtime_secs: f64,
     #[serde(default)]
     pub last_saved_unix_secs: u64,
@@ -153,6 +165,13 @@ impl SaveData {
         self.daily_mastery_stacks = self
             .daily_mastery_stacks
             .min(crate::research::MAX_DAILY_MASTERY_STACKS);
+        self.active_bounties
+            .retain(|b| b.target.is_finite() && b.target > 0.0);
+        for b in &mut self.active_bounties {
+            b.progress = sanitize_non_negative_f64(b.progress);
+        }
+        self.active_bounties
+            .truncate(crate::bounties::ACTIVE_BOUNTY_SLOTS);
         self.total_playtime_secs = sanitize_non_negative_f64(self.total_playtime_secs);
         self.last_eps_snapshot = sanitize_non_negative_f64(self.last_eps_snapshot);
         self.auto_buyer = self.auto_buyer.min(1);

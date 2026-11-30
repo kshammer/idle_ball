@@ -375,6 +375,46 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
+	# Smoke Check 1 (M10): Cosmic Bounties 3 distinct slots & claim flow
+	var bounties: Array = sim.get_bounties()
+	if not _assert_true(bounties.size() == 3, "Expected 3 active Cosmic Bounties"):
+		sim.free()
+		return
+	var b_kinds := {}
+	for b in bounties:
+		b_kinds[String(b.get("kind_key", ""))] = true
+	if not _assert_true(b_kinds.size() == 3, "Expected 3 distinct Cosmic Bounty kinds"):
+		sim.free()
+		return
+	var ready_bounty_save := '{"version":5,"chamber_mode":"SkyClimb","energy":1000.0,"total_energy":1000.0,"total_bounces":10,"best_altitude":50.0,"run_best_altitude":50.0,"run_total_energy":1000.0,"trampoline":1,"tap_thrust":1,"pulse_charge":0,"impact_value":1,"auto_pulse":0,"booster_rocket":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"active_bounties":[{"id":1,"kind":"LandBounces","target":5.0,"progress":5.0,"ready_notified":true}]}'
+	if not _assert_true(sim.load_json(ready_bounty_save), "Expected load_json(ready_bounty_save) to succeed"):
+		sim.free()
+		return
+	var b_claim: Dictionary = sim.claim_bounty(0)
+	if not _assert_true(bool(b_claim.get("claimed", false)) and int(b_claim.get("bounties_completed_total", 0)) == 1, "Expected claim_bounty(0) to succeed and increment bounties_completed_total"):
+		sim.free()
+		return
+
+	# Smoke Check 2 (M10): Orb Skins & Trail Styles gating & equip
+	sim.reset_sim()
+	if not _assert_true(sim.get_orb_skins().size() == 6 and sim.get_trail_styles().size() == 4, "Expected 6 Orb Skins and 4 Trail Styles"):
+		sim.free()
+		return
+	if not _assert_true(not sim.equip_orb_skin("sakura_bloom"), "Expected locked 'sakura_bloom' skin to reject equip at 0m"):
+		sim.free()
+		return
+	sim.set_supporter_pack_owned(true)
+	if not _assert_true(sim.equip_orb_skin("void_eclipse") and sim.equip_trail_style("prism_helix"), "Expected Supporter Pack to unlock all skins & trails"):
+		sim.free()
+		return
+	var cos_hud: Dictionary = sim.get_hud_snapshot()
+	if not _assert_true(String(cos_hud.get("active_orb_skin_key", "")) == "void_eclipse" and String(cos_hud.get("active_trail_style_key", "")) == "prism_helix", "Expected equipped skin & trail keys in HUD snapshot"):
+		sim.free()
+		return
+	if not _assert_true(int(cos_hud.get("max_research_slots", 0)) == 2, "Expected Supporter Pack to grant +1 base Research Lab slot (2)"):
+		sim.free()
+		return
+
 	sim.free()
 
 	# 6. Instantiate res://scenes/main.tscn, test Store tabs, Prestige UI, playfield tap, and close
@@ -450,6 +490,9 @@ func _run_tests() -> void:
 
 	store_win.set_tab("milestones")
 	if not _assert_true(store_win.get_active_tab() == "milestones", "Expected active tab == 'milestones'"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_bounty_count() == 3, "Expected 3 Cosmic Bounty rows at top of GOALS tab"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_challenge_count() == 6, "Expected 6 challenge rows inside GOALS tab"):
@@ -541,6 +584,19 @@ func _run_tests() -> void:
 		return
 	main.open_settings()
 	if not _assert_true(settings_win.is_open(), "Expected SettingsWindow open after open_settings()"):
+		main.queue_free()
+		return
+	if not _assert_true(settings_win.get_orb_skin_button_count() == 6 and settings_win.get_trail_style_button_count() == 4, "Expected 6 Orb Skin and 4 Trail Style picker buttons in SettingsWindow"):
+		main.queue_free()
+		return
+
+	# Smoke Check 3 (M10): StoreServices bridge (headless-safe) & Supporter Pack purchase flow
+	var services: Node = main.get_store_services()
+	if not _assert_true(services != null and not services.is_native_billing_available(), "Expected StoreServices attached and native billing false in headless mode"):
+		main.queue_free()
+		return
+	main._on_supporter_purchase_requested()
+	if not _assert_true(bool(main_sim.get_hud_snapshot().get("supporter_pack_owned", false)), "Expected Supporter Pack purchase flow to activate entitlement"):
 		main.queue_free()
 		return
 	for t_id in range(4):

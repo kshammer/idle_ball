@@ -15,6 +15,7 @@ signal void_relic_selected(key: String)
 signal challenge_start_requested(key: String)
 signal challenge_exit_requested()
 signal astral_beacon_requested()
+signal bounty_claim_requested(slot: int)
 signal closed()
 
 var _ui_built: bool = false
@@ -94,6 +95,9 @@ var _research_rows: Array[Dictionary] = []
 
 var _milestones_pane: ScrollContainer
 var _milestones_vbox: VBoxContainer
+var _bounties_summary_label: Label
+var _bounties_list: VBoxContainer
+var _bounty_rows: Array[Dictionary] = []
 var _beacon_stage_label: Label
 var _beacon_desc_label: Label
 var _beacon_progress_bar: ProgressBar
@@ -419,6 +423,13 @@ func _ensure_ui() -> void:
 	_milestones_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_milestones_vbox.add_theme_constant_override("separation", 12)
 	_milestones_pane.add_child(_milestones_vbox)
+
+	_milestones_vbox.add_child(_build_bounties_banner())
+	_bounties_list = VBoxContainer.new()
+	_bounties_list.name = "BountiesList"
+	_bounties_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bounties_list.add_theme_constant_override("separation", 10)
+	_milestones_vbox.add_child(_bounties_list)
 
 	_milestones_vbox.add_child(_build_astral_beacon_card())
 	_milestones_vbox.add_child(_build_challenges_banner())
@@ -953,6 +964,132 @@ func _build_cosmic_fold_card() -> PanelContainer:
 	return card
 
 
+func _build_bounties_banner() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "BountiesSummaryBanner"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.09, 0.16, 0.24, 0.94),
+		Color(0.50, 0.92, 0.86, 0.78),
+		16,
+		18,
+		12
+	))
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	panel.add_child(vbox)
+
+	_bounties_summary_label = Label.new()
+	_bounties_summary_label.name = "BountiesSummaryLabel"
+	_bounties_summary_label.text = "COSMIC BOUNTIES  •  DONE: 0  •  MASTERY +0%"
+	_bounties_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_bounties_summary_label.add_theme_font_size_override("font_size", 17)
+	_bounties_summary_label.add_theme_color_override("font_color", Color(0.86, 0.99, 0.96, 0.96))
+	vbox.add_child(_bounties_summary_label)
+
+	var sub := Label.new()
+	sub.text = "Every 3rd Bounty grants -10m Lab / +15m Overdrive • Every 5 grants +5% Permanent Energy!"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.add_theme_font_size_override("font_size", 14)
+	sub.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96, 0.84))
+	vbox.add_child(sub)
+	return panel
+
+
+func _sync_bounty_rows(target_count: int) -> void:
+	while _bounty_rows.size() < target_count:
+		var slot_idx := _bounty_rows.size()
+		var panel := PanelContainer.new()
+		panel.name = "BountyCard%d" % slot_idx
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style := _make_box_style(
+			Color(0.10, 0.05, 0.20, 0.86),
+			Color(0.46, 0.30, 0.64, 0.50),
+			16,
+			16,
+			12
+		)
+		panel.add_theme_stylebox_override("panel", style)
+
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 12)
+		panel.add_child(hbox)
+
+		var left := VBoxContainer.new()
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left.add_theme_constant_override("separation", 5)
+		hbox.add_child(left)
+
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 8)
+		left.add_child(top)
+
+		var title_lbl := Label.new()
+		title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_lbl.add_theme_font_size_override("font_size", 18)
+		top.add_child(title_lbl)
+
+		var prog_lbl := Label.new()
+		prog_lbl.add_theme_font_size_override("font_size", 15)
+		prog_lbl.add_theme_color_override("font_color", Color(0.56, 0.92, 0.96, 0.92))
+		top.add_child(prog_lbl)
+
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(0, 8)
+		bar.show_percentage = false
+		bar.min_value = 0.0
+		bar.max_value = 1.0
+		var bar_bg := StyleBoxFlat.new()
+		bar_bg.bg_color = Color(0.14, 0.07, 0.24, 0.90)
+		bar_bg.set_corner_radius_all(4)
+		var bar_fill := StyleBoxFlat.new()
+		bar_fill.bg_color = Color(0.50, 0.90, 0.92, 0.90)
+		bar_fill.set_corner_radius_all(4)
+		bar.add_theme_stylebox_override("background", bar_bg)
+		bar.add_theme_stylebox_override("fill", bar_fill)
+		left.add_child(bar)
+
+		var btn := Button.new()
+		btn.name = "BountyClaimButton%d" % slot_idx
+		btn.custom_minimum_size = Vector2(138, 56)
+		btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+		btn.add_theme_font_size_override("font_size", 16)
+		var btn_ready := _make_box_style(Color(0.30, 0.14, 0.32, 0.96), Color(0.98, 0.84, 0.52, 0.96), 12, 8, 6)
+		var btn_dis := _make_box_style(Color(0.10, 0.05, 0.19, 0.78), Color(0.42, 0.26, 0.58, 0.46), 12, 8, 6)
+		btn.add_theme_stylebox_override("normal", btn_ready)
+		btn.add_theme_stylebox_override("hover", btn_ready)
+		btn.add_theme_stylebox_override("pressed", btn_ready)
+		btn.add_theme_stylebox_override("disabled", btn_dis)
+		btn.add_theme_color_override("font_color", Color(0.99, 0.94, 0.78, 1.0))
+		btn.add_theme_color_override("font_disabled_color", Color(0.74, 0.68, 0.86, 0.80))
+		btn.pressed.connect(func() -> void: _on_bounty_row_pressed(slot_idx))
+		hbox.add_child(btn)
+
+		_bounties_list.add_child(panel)
+		_bounty_rows.append({
+			"panel": panel,
+			"style": style,
+			"title_lbl": title_lbl,
+			"prog_lbl": prog_lbl,
+			"bar": bar,
+			"bar_fill": bar_fill,
+			"btn": btn,
+		})
+	while _bounty_rows.size() > target_count:
+		var removed: Dictionary = _bounty_rows.pop_back()
+		(removed["panel"] as Control).queue_free()
+
+
+func _on_bounty_row_pressed(slot_idx: int) -> void:
+	if slot_idx >= 0 and slot_idx < _bounty_rows.size():
+		var btn: Button = _bounty_rows[slot_idx]["btn"]
+		if not btn.disabled:
+			bounty_claim_requested.emit(slot_idx)
+
+
 func _build_astral_beacon_card() -> PanelContainer:
 	var card := PanelContainer.new()
 	card.name = "AstralBeaconCard"
@@ -1375,7 +1512,8 @@ func update_store(
 	research_projects: Array = [],
 	void_relics: Array = [],
 	challenges: Array = [],
-	daily_status: Dictionary = {}
+	daily_status: Dictionary = {},
+	bounties: Array = []
 ) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
@@ -1396,10 +1534,11 @@ func update_store(
 	var affordable_void_relics := int(hud.get("affordable_void_relic_count", 0))
 	var affordable_research := int(hud.get("affordable_research_count", 0))
 	var can_claim_daily := bool(daily_status.get("can_claim", hud.get("can_claim_daily_reward", false)))
+	var claimable_bounties := int(hud.get("claimable_bounty_count", 0))
 	var can_build_beacon := bool(hud.get("can_build_astral_beacon", false))
 	_lab_highlight = affordable_research > 0 or can_claim_daily
 	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0 or affordable_void_relics > 0
-	_goals_highlight = can_build_beacon
+	_goals_highlight = can_build_beacon or claimable_bounties > 0
 	_refresh_tab_styles()
 
 	var shards_fmt := String(hud.get("starlight_shards_formatted", "0"))
@@ -1459,6 +1598,42 @@ func update_store(
 			v_data["is_unlock"] = false
 			v_data["bulk_count"] = 1
 			_void_relic_cards[i].update_data(v_data)
+
+	# Cosmic Bounties section (top of GOALS tab)
+	var b_done_total := int(hud.get("bounties_completed_total", 0))
+	var b_mastery_pct := int(hud.get("bounty_mastery_bonus_pct", 0))
+	_bounties_summary_label.text = "COSMIC BOUNTIES  •  DONE: %d  •  MASTERY +%d%%" % [b_done_total, b_mastery_pct]
+	if not bounties.is_empty():
+		_sync_bounty_rows(bounties.size())
+		for i in range(bounties.size()):
+			var b: Dictionary = bounties[i]
+			var row: Dictionary = _bounty_rows[i]
+			var is_done := bool(b.get("is_complete", false))
+			var style: StyleBoxFlat = row["style"]
+			var title_lbl: Label = row["title_lbl"]
+			var prog_lbl: Label = row["prog_lbl"]
+			var bar: ProgressBar = row["bar"]
+			var bar_fill: StyleBoxFlat = row["bar_fill"]
+			var btn: Button = row["btn"]
+			title_lbl.text = ("★ " if is_done else "") + String(b.get("title", ""))
+			prog_lbl.text = String(b.get("progress_label", ""))
+			bar.value = clampf(float(b.get("progress_frac", 0.0)), 0.0, 1.0)
+			if is_done:
+				style.bg_color = Color(0.16, 0.10, 0.26, 0.94)
+				style.border_color = Color(0.98, 0.84, 0.52, 0.90)
+				title_lbl.add_theme_color_override("font_color", Color(0.99, 0.90, 0.62, 1.0))
+				bar_fill.bg_color = Color(0.98, 0.84, 0.52, 0.94)
+				btn.text = "CLAIM ★\n%s" % String(b.get("reward_preview", ""))
+				btn.disabled = false
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			else:
+				style.bg_color = Color(0.10, 0.05, 0.20, 0.84)
+				style.border_color = Color(0.46, 0.30, 0.64, 0.48)
+				title_lbl.add_theme_color_override("font_color", Color(0.92, 0.90, 1.0, 0.94))
+				bar_fill.bg_color = Color(0.48, 0.90, 0.94, 0.90)
+				btn.text = String(b.get("reward_preview", ""))
+				btn.disabled = true
+				btn.mouse_default_cursor_shape = Control.CURSOR_ARROW
 
 	# 5-Stage Astral Beacon card
 	var b_stage := int(hud.get("astral_beacon_stage", 0))
@@ -1598,8 +1773,11 @@ func update_store(
 		var d_max_stacks := int(daily_status.get("max_mastery_stacks", 10))
 		var d_bonus_pct := int(daily_status.get("mastery_bonus_pct", 0))
 		var d_preview := String(daily_status.get("next_reward_preview", ""))
-		var display_day := d_next if d_can else maxi(d_streak, 1)
-		_daily_title_label.text = "★ DAILY RESONANCE (DAY %d/7)" % display_day
+		if d_streak == 0 and not d_can and d_stacks > 0:
+			_daily_title_label.text = "★ DAILY RESONANCE (DAY 7 COMPLETE!)"
+		else:
+			var display_day := d_next if d_can else maxi(d_streak, 1)
+			_daily_title_label.text = "★ DAILY RESONANCE (DAY %d/7)" % display_day
 		_daily_mastery_label.text = "MASTERY +%d%% (%d/%d)" % [d_bonus_pct, d_stacks, d_max_stacks]
 		_daily_preview_label.text = ("Today's Gift: " if d_can else "Next Gift: ") + d_preview
 		for i in range(mini(7, _daily_pip_styles.size())):
@@ -1735,6 +1913,11 @@ func get_prestige_button() -> Button:
 func get_daily_claim_button() -> Button:
 	_ensure_ui()
 	return _daily_claim_button
+
+
+func get_bounty_count() -> int:
+	_ensure_ui()
+	return _bounty_rows.size()
 
 
 func _on_card_purchase_requested(key: String) -> void:

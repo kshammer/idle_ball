@@ -19,6 +19,16 @@ const CAM_SCALE_EXP := 0.78
 const CAM_TARGET_FRAC := 0.54
 const CAM_TOP_MARGIN_FRAC := 0.84
 const CAM_BOT_MARGIN_FRAC := 0.18
+const ZONE_GATE_THRESHOLDS := [
+	{"alt": 50.0, "label": "▲ SUNSET CLOUDLINE • 50m", "color": Color(0.96, 0.72, 0.78, 1.0)},
+	{"alt": 250.0, "label": "▲ VIOLET STRATOSPHERE • 250m", "color": Color(0.78, 0.64, 0.98, 1.0)},
+	{"alt": 1000.0, "label": "▲ LOW SYNTH ORBIT • 1km", "color": Color(0.50, 0.88, 0.96, 1.0)},
+	{"alt": 10000.0, "label": "▲ LUNAR HORIZON • 10km", "color": Color(0.96, 0.86, 0.62, 1.0)},
+	{"alt": 100000.0, "label": "▲ DEEP NEBULA • 100km", "color": Color(0.88, 0.58, 0.94, 1.0)},
+	{"alt": 1000000.0, "label": "▲ SOLAR DRIFT • 1Mm", "color": Color(0.98, 0.78, 0.50, 1.0)},
+	{"alt": 100000000.0, "label": "▲ ASTRAL WARP • 100Mm", "color": Color(0.56, 0.94, 0.88, 1.0)},
+	{"alt": 10000000000.0, "label": "▲ INFINITE VAPOR • 10Gm", "color": Color(0.98, 0.90, 0.66, 1.0)},
+]
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
@@ -59,6 +69,8 @@ var _comet_reward_key: String = ""
 var _comet_screen_pos: Vector2 = Vector2(-999.0, -999.0)
 var _active_challenge_name: String = ""
 var _active_challenge_target_text: String = ""
+var _active_orb_skin_key: String = "vapor_pulse"
+var _active_trail_style_key: String = "silk_ribbon"
 var _sky_rings: Array = []
 
 # World-anchored effects
@@ -67,6 +79,7 @@ var _thruster_rings: Array[Dictionary] = []
 var _landing_ripples: Array[Dictionary] = []
 var _ring_bursts: Array[Dictionary] = []
 var _comet_bursts: Array[Dictionary] = []
+var _zone_halos: Array[Dictionary] = []
 var _peak_banners: Array[Dictionary] = []
 var _popups: Array[Dictionary] = []
 var _toast_queue: Array[Dictionary] = []
@@ -212,6 +225,8 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_comet_reward_key = String(hud.get("comet_reward_key", ""))
 		_active_challenge_name = String(hud.get("active_challenge_name", ""))
 		_active_challenge_target_text = String(hud.get("active_challenge_target_formatted", ""))
+		_active_orb_skin_key = String(hud.get("active_orb_skin_key", "vapor_pulse"))
+		_active_trail_style_key = String(hud.get("active_trail_style_key", "silk_ribbon"))
 		if _comet_active:
 			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
@@ -362,6 +377,22 @@ func add_zone_unlocks(zone_unlocks: Array) -> void:
 			"ZONE UNLOCKED • %s • %.1fx ENERGY" % [zone_name, mult],
 			Color(0.96, 0.78, 0.50, 1.0)
 		)
+		_zone_halos.append({
+			"age": 0.0,
+			"duration": 1.35,
+			"color": Color(0.96, 0.84, 0.58, 1.0),
+		})
+		if _zone_halos.size() > 3:
+			_zone_halos.pop_front()
+
+
+func add_bounties_ready(items: Array) -> void:
+	if items.is_empty():
+		return
+	_enqueue_toast(
+		"★ BOUNTY READY • CLAIM IN GOALS!",
+		Color(0.54, 0.94, 0.84, 1.0)
+	)
 
 
 func add_milestone_unlocks(milestones: Array) -> void:
@@ -441,6 +472,7 @@ func clear_effects() -> void:
 	_landing_ripples.clear()
 	_ring_bursts.clear()
 	_comet_bursts.clear()
+	_zone_halos.clear()
 	_peak_banners.clear()
 	_popups.clear()
 	_toast_queue.clear()
@@ -466,7 +498,7 @@ func clear_effects() -> void:
 
 
 func _advance_effects(dt: float) -> void:
-	for arr in [_thruster_rings, _landing_ripples, _ring_bursts, _comet_bursts, _peak_banners, _popups]:
+	for arr in [_thruster_rings, _landing_ripples, _ring_bursts, _comet_bursts, _zone_halos, _peak_banners, _popups]:
 		for i in range(arr.size() - 1, -1, -1):
 			var item: Dictionary = arr[i]
 			item["age"] = float(item["age"]) + dt
@@ -612,9 +644,11 @@ func _draw() -> void:
 	# 1. Streaming Altitude Ruler on right edge + subtle vertical flight rail
 	_draw_altitude_ruler(rect, cx, font, min_dim)
 
-	# 2. Best Record Line in sky & calm floating Sky Rings
+	# 2. World-anchored subtle Sky Zone Threshold Gates, Best Record Line & floating Sky Rings
+	_draw_zone_threshold_gates(rect, font, min_dim)
 	_draw_best_record_line(rect, font, min_dim)
 	_draw_sky_rings(rect, cx, orb_r)
+	_draw_zone_discovery_halos(rect, min_dim)
 
 	# 3. Floor / Flexing Vapor Trampoline at altitude = 0.0
 	var ground_y := _alt_to_y(rect, 0.0)
@@ -730,6 +764,57 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 						Color(0.76, 0.84, 0.92, 0.50 * alpha)
 					)
 		alt += draw_step
+
+
+func _draw_zone_threshold_gates(rect: Rect2, font: Font, min_dim: float) -> void:
+	var top_y := rect.position.y + 18.0
+	var bot_y := rect.position.y + rect.size.y * 0.83
+	var left_a := rect.position.x + rect.size.x * 0.06
+	var left_b := rect.position.x + rect.size.x * 0.22
+	var right_a := rect.position.x + rect.size.x * 0.78
+	var right_b := rect.position.x + rect.size.x * 0.94
+	var label_sz := clampi(int(round(min_dim * 0.020)), 12, 16)
+
+	for gate in ZONE_GATE_THRESHOLDS:
+		var alt := float(gate["alt"])
+		var y := _alt_to_y(rect, alt)
+		if y < top_y or y > bot_y:
+			continue
+		var edge_fade := clampf((y - top_y) / 36.0, 0.0, 1.0) * clampf((bot_y - y) / 36.0, 0.0, 1.0)
+		var base_a := 0.24 * edge_fade
+		if base_a <= 0.01:
+			continue
+		var tint: Color = gate["color"]
+		var bracket_col := Color(tint.r, tint.g, tint.b, base_a)
+		# Delicate side brackets only (never a full-width horizontal stripe)
+		draw_line(Vector2(left_a, y), Vector2(left_b, y), bracket_col, 1.8, true)
+		draw_line(Vector2(left_a, y), Vector2(left_a, y + 6.0), bracket_col, 1.6, true)
+		draw_line(Vector2(right_a, y), Vector2(right_b, y), bracket_col, 1.8, true)
+		draw_line(Vector2(right_b, y), Vector2(right_b, y + 6.0), bracket_col, 1.6, true)
+		if font != null:
+			draw_string(
+				font,
+				Vector2(left_a + 4.0, y - 6.0),
+				String(gate["label"]),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				label_sz,
+				Color(tint.r, tint.g, tint.b, 0.52 * edge_fade)
+			)
+
+
+func _draw_zone_discovery_halos(rect: Rect2, min_dim: float) -> void:
+	var center := rect.position + rect.size * 0.5
+	for h in _zone_halos:
+		var t := clampf(float(h["age"]) / float(h["duration"]), 0.0, 1.0)
+		var ease_t := 1.0 - pow(1.0 - t, 2.2)
+		var alpha := sin(t * PI) * 0.30
+		if alpha <= 0.005:
+			continue
+		var col: Color = h["color"]
+		var r := min_dim * (0.08 + 0.56 * ease_t)
+		draw_arc(center, r, 0.0, TAU, 56, Color(col.r, col.g, col.b, alpha), 3.0, true)
+		draw_arc(center, r * 0.78, 0.0, TAU, 48, Color(0.56, 0.90, 0.96, alpha * 0.65), 1.8, true)
 
 
 func _draw_best_record_line(rect: Rect2, font: Font, min_dim: float) -> void:
@@ -1082,6 +1167,53 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 	if count < 2:
 		return
 
+	if _active_trail_style_key == "starlight_beads":
+		for i in range(0, count - 1, 2):
+			var frac := float(i + 1) / float(count)
+			var s: Dictionary = _trail_alts[i]
+			var pt := Vector2(cx, _alt_to_y(rect, float(s["alt"])) + float(s["sag_px"]) - orb_r * float(s["sy"]))
+			var bead_r := maxf(2.2, orb_r * 0.34 * frac)
+			var col := Color(0.96, 0.80, 0.56, 0.38 * frac * frac).lerp(Color(0.56, 0.92, 0.96, 0.50 * frac * frac), frac)
+			draw_circle(pt, bead_r * 1.8, Color(col.r, col.g, col.b, col.a * 0.32))
+			draw_circle(pt, bead_r, col)
+			draw_circle(pt, bead_r * 0.45, Color(0.98, 0.97, 1.0, col.a * 0.90))
+		return
+
+	if _active_trail_style_key == "prism_helix":
+		var col_a := Color(0.48, 0.90, 0.96, 1.0)
+		var col_b := Color(0.80, 0.62, 0.98, 1.0)
+		for strand_val in [-1.0, 1.0]:
+			var strand: float = float(strand_val)
+			var base_col := col_a if strand > 0.0 else col_b
+			for i in range(count - 1):
+				var frac0 := float(i) / float(count)
+				var frac1 := float(i + 1) / float(count)
+				var s0: Dictionary = _trail_alts[i]
+				var s1: Dictionary = _trail_alts[i + 1]
+				var amp0 := orb_r * 0.62 * (1.0 - frac0 * 0.55)
+				var amp1 := orb_r * 0.62 * (1.0 - frac1 * 0.55)
+				var ox0 := sin(float(i) * 0.55 + _elapsed * 0.50) * amp0 * strand
+				var ox1 := sin(float(i + 1) * 0.55 + _elapsed * 0.50) * amp1 * strand
+				var p0 := Vector2(cx + ox0, _alt_to_y(rect, float(s0["alt"])) + float(s0["sag_px"]) - orb_r * float(s0["sy"]))
+				var p1 := Vector2(cx + ox1, _alt_to_y(rect, float(s1["alt"])) + float(s1["sag_px"]) - orb_r * float(s1["sy"]))
+				var alpha := 0.42 * frac1 * frac1
+				var w := maxf(1.5, orb_r * 0.28 * frac1)
+				draw_line(p0, p1, Color(base_col.r, base_col.g, base_col.b, alpha), w, true)
+		return
+
+	if _active_trail_style_key == "nebula_mist":
+		for i in range(0, count - 1, 2):
+			var frac := float(i + 1) / float(count)
+			var s: Dictionary = _trail_alts[i]
+			var sway := sin(float(i) * 0.7 + _elapsed * 0.35) * orb_r * 0.25
+			var pt := Vector2(cx + sway, _alt_to_y(rect, float(s["alt"])) + float(s["sag_px"]) - orb_r * float(s["sy"]))
+			var mist_r := orb_r * (0.55 + 0.65 * (1.0 - frac * 0.5))
+			var col := Color(0.84, 0.56, 0.90, 1.0).lerp(Color(0.50, 0.86, 0.94, 1.0), frac)
+			draw_circle(pt, mist_r, Color(col.r, col.g, col.b, 0.14 * frac * frac))
+			draw_circle(pt, mist_r * 0.55, Color(col.r, col.g, col.b, 0.18 * frac * frac))
+		return
+
+	# Default: Silk Ribbon
 	var col_tail := Color(0.88, 0.46, 0.74, 1.0)
 	var col_head := Color(0.46, 0.88, 0.94, 1.0)
 	for i in range(count - 1):
@@ -1127,16 +1259,89 @@ func _draw_hero_orb(center: Vector2, orb_r: float) -> void:
 	var outer_r := orb_r * (2.25 + 0.12 * _flash + 0.10 * minf(_boost, 1.0))
 	var mid_r := orb_r * (1.38 + 0.06 * _flash)
 
-	# Calm, soft pastel lo-fi Vaporwave orb (zero strobing or harsh pulse)
-	draw_circle(center, outer_r, Color(0.86, 0.48, 0.74, 0.10 + 0.03 * _flash))
-	draw_circle(center, mid_r, Color(0.48, 0.84, 0.92, 0.24 + 0.05 * _flash))
+	# Skin-tinted calm pastel lo-fi Vaporwave aura (zero strobing or harsh contrast)
+	var aura_outer := Color(0.86, 0.48, 0.74, 0.10 + 0.03 * _flash)
+	var aura_mid := Color(0.48, 0.84, 0.92, 0.24 + 0.05 * _flash)
+	var body_col := Color(0.50, 0.86, 0.92, 1.0).lerp(Color(0.92, 0.58, 0.80, 1.0), 0.38)
+	var core_col := Color(0.94, 0.96, 0.98, 0.90)
+
+	match _active_orb_skin_key:
+		"sakura_bloom":
+			aura_outer = Color(0.96, 0.64, 0.82, 0.12 + 0.03 * _flash)
+			aura_mid = Color(0.98, 0.76, 0.86, 0.24 + 0.05 * _flash)
+			body_col = Color(0.96, 0.68, 0.82, 0.92)
+			core_col = Color(0.99, 0.93, 0.96, 0.92)
+		"prism_facet":
+			aura_outer = Color(0.76, 0.62, 0.98, 0.12 + 0.03 * _flash)
+			aura_mid = Color(0.96, 0.84, 0.56, 0.22 + 0.05 * _flash)
+			body_col = Color(0.76, 0.66, 0.96, 0.92)
+			core_col = Color(0.98, 0.92, 0.78, 0.92)
+		"solar_halo":
+			aura_outer = Color(0.98, 0.70, 0.46, 0.12 + 0.03 * _flash)
+			aura_mid = Color(0.98, 0.84, 0.56, 0.24 + 0.05 * _flash)
+			body_col = Color(0.96, 0.76, 0.50, 0.92)
+			core_col = Color(0.99, 0.95, 0.84, 0.92)
+		"void_eclipse":
+			aura_outer = Color(0.46, 0.88, 0.96, 0.13 + 0.03 * _flash)
+			aura_mid = Color(0.62, 0.46, 0.94, 0.25 + 0.05 * _flash)
+			body_col = Color(0.16, 0.10, 0.30, 0.92)
+			core_col = Color(0.24, 0.15, 0.42, 0.88)
+		"astral_crown":
+			aura_outer = Color(0.98, 0.88, 0.58, 0.13 + 0.03 * _flash)
+			aura_mid = Color(0.84, 0.82, 0.98, 0.24 + 0.05 * _flash)
+			body_col = Color(0.97, 0.88, 0.64, 0.92)
+			core_col = Color(0.99, 0.98, 0.92, 0.92)
+
+	draw_circle(center, outer_r, aura_outer)
+	draw_circle(center, mid_r, aura_mid)
 
 	# Twin Booster Rocket plasma flame plumes streaming downward beneath both nozzles
 	if _rocket_burn_remaining > 0.0:
 		_draw_rocket_plumes(center, orb_r)
 
-	draw_circle(center, orb_r, Color(0.50, 0.86, 0.92, 1.0).lerp(Color(0.92, 0.58, 0.80, 1.0), 0.38))
-	draw_circle(center, orb_r * 0.54, Color(0.94, 0.96, 0.98, 0.90))
+	draw_circle(center, orb_r, body_col)
+	draw_circle(center, orb_r * 0.54, core_col)
+
+	# Delicate skin-specific calm pastel embellishments (rotation <= 0.45 rad/s)
+	match _active_orb_skin_key:
+		"sakura_bloom":
+			var rot := _elapsed * 0.40
+			for p in range(5):
+				var ang := rot + float(p) * (TAU / 5.0)
+				var petal_c := center + Vector2(cos(ang), sin(ang)) * (orb_r * 0.52)
+				draw_circle(petal_c, orb_r * 0.24, Color(0.99, 0.82, 0.90, 0.62))
+			draw_circle(center, orb_r * 0.22, Color(0.98, 0.86, 0.62, 0.85))
+		"prism_facet":
+			var rot := _elapsed * 0.32
+			var d_pts := PackedVector2Array()
+			for v in range(5):
+				var ang := rot + float(v % 4) * (TAU / 4.0)
+				d_pts.append(center + Vector2(cos(ang), sin(ang)) * (orb_r * 0.78))
+			draw_polyline(d_pts, Color(0.98, 0.88, 0.62, 0.78), 1.8, true)
+			var inner_d := PackedVector2Array()
+			for v in range(5):
+				var ang := -rot * 0.8 + float(v % 4) * (TAU / 4.0) + PI * 0.25
+				inner_d.append(center + Vector2(cos(ang), sin(ang)) * (orb_r * 0.46))
+			draw_polyline(inner_d, Color(0.56, 0.92, 0.98, 0.65), 1.4, true)
+		"solar_halo":
+			var ring_pts := PackedVector2Array()
+			var tilt := -0.32
+			var ct := cos(tilt)
+			var st := sin(tilt)
+			for i in range(29):
+				var a := (float(i) / 28.0) * TAU
+				var lx := cos(a) * orb_r * 1.48
+				var ly := sin(a) * orb_r * 0.42
+				ring_pts.append(center + Vector2(lx * ct - ly * st, lx * st + ly * ct))
+			draw_polyline(ring_pts, Color(0.99, 0.88, 0.60, 0.74), 2.2, true)
+		"void_eclipse":
+			draw_arc(center, orb_r * 1.02, 0.0, TAU, 36, Color(0.50, 0.92, 0.98, 0.86), 2.8, true)
+			draw_arc(center, orb_r * 0.80, 0.0, TAU, 32, Color(0.84, 0.64, 0.98, 0.56), 1.6, true)
+		"astral_crown":
+			var arm := orb_r * 1.24
+			draw_line(center + Vector2(-arm, 0.0), center + Vector2(arm, 0.0), Color(0.99, 0.94, 0.76, 0.78), 2.0, true)
+			draw_line(center + Vector2(0.0, -arm), center + Vector2(0.0, arm), Color(0.99, 0.94, 0.76, 0.78), 2.0, true)
+			draw_arc(center, orb_r * 0.96, 0.0, TAU, 32, Color(0.98, 0.88, 0.58, 0.68), 1.6, true)
 
 	# Twin miniature Vaporwave thruster pods tucked at lower-left/right flanks
 	if _booster_rocket_level >= 1:

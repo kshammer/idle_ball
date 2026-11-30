@@ -4,9 +4,11 @@ const SAVE_PATH := "user://skyclimb_save.json"
 const PREFS_PATH := "user://skyclimb_prefs.json"
 const AUTOSAVE_INTERVAL_SEC := 10.0
 const SettingsWindowScript := preload("res://scripts/settings_window.gd")
+const StoreServicesScript := preload("res://scripts/store_services.gd")
 
 var _sim: Node
 var _audio: HarmonicAudio
+var _store_services: Node
 var _arena: ArenaView
 var _store_window: StoreWindow
 var _settings_window: Control
@@ -44,6 +46,7 @@ var _store_badge_label: Label
 var _reset_overlay: Control
 var _offline_overlay: Control
 var _offline_desc_label: Label
+var _offline_double_button: Button
 var _victory_overlay: Control
 var _victory_desc_label: Label
 var _autosave_timer: float = 0.0
@@ -61,6 +64,7 @@ func _ready() -> void:
 
 	_init_simulation()
 	_init_audio()
+	_init_store_services()
 	_build_ui()
 	_apply_safe_area_insets()
 	if get_viewport() != null:
@@ -92,11 +96,16 @@ func get_settings_window() -> Control:
 	return _settings_window
 
 
+func get_store_services() -> Node:
+	return _store_services
+
+
 func open_settings() -> void:
 	if _settings_window == null:
 		return
 	if _sim != null:
 		_settings_window.update_stats(_sim.get_hud_snapshot())
+		_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
 	_settings_window.open_settings()
 
 
@@ -126,7 +135,8 @@ func _sync_store_window(hud: Dictionary) -> void:
 		_sim.get_research_projects(now_ts),
 		_sim.get_void_relics(),
 		_sim.get_challenges(),
-		_sim.get_daily_status(now_ts)
+		_sim.get_daily_status(now_ts),
+		_sim.get_bounties()
 	)
 
 
@@ -148,6 +158,12 @@ func _init_audio() -> void:
 	_audio = HarmonicAudio.new()
 	_audio.name = "HarmonicAudio"
 	add_child(_audio)
+
+
+func _init_store_services() -> void:
+	_store_services = StoreServicesScript.new()
+	_store_services.name = "StoreServices"
+	add_child(_store_services)
 
 
 func _build_ui() -> void:
@@ -215,6 +231,7 @@ func _build_ui() -> void:
 	_store_window.challenge_start_requested.connect(_on_challenge_start_requested)
 	_store_window.challenge_exit_requested.connect(_on_challenge_exit_requested)
 	_store_window.astral_beacon_requested.connect(_on_astral_beacon_requested)
+	_store_window.bounty_claim_requested.connect(_on_bounty_claim_requested)
 	add_child(_store_window)
 
 	# 7. Reset Confirmation, Offline Earnings & Astral Beacon Victory Overlays (hidden initially)
@@ -234,6 +251,10 @@ func _build_ui() -> void:
 	_settings_window.synth_selected.connect(_on_synth_selected)
 	_settings_window.volume_changed.connect(_on_volume_changed)
 	_settings_window.haptics_toggled.connect(_on_haptics_toggled)
+	_settings_window.orb_skin_selected.connect(_on_orb_skin_selected)
+	_settings_window.trail_style_selected.connect(_on_trail_style_selected)
+	_settings_window.supporter_purchase_requested.connect(_on_supporter_purchase_requested)
+	_settings_window.supporter_restore_requested.connect(_on_supporter_restore_requested)
 	_settings_window.save_export_requested.connect(_on_save_export_requested)
 	_settings_window.save_import_requested.connect(_on_save_import_requested)
 	add_child(_settings_window)
@@ -614,9 +635,9 @@ func _build_offline_overlay() -> Control:
 	collect_btn.pressed.connect(func() -> void: _offline_overlay.visible = false)
 	btn_row.add_child(collect_btn)
 
-	var double_btn := _make_modal_button("2× Overdrive ⚡", Color(0.32, 0.12, 0.34, 0.95), Color(0.96, 0.78, 0.50, 0.94))
-	double_btn.pressed.connect(_on_offline_double_pressed)
-	btn_row.add_child(double_btn)
+	_offline_double_button = _make_modal_button("2× Overdrive ⚡", Color(0.32, 0.12, 0.34, 0.95), Color(0.96, 0.78, 0.50, 0.94))
+	_offline_double_button.pressed.connect(_on_offline_double_pressed)
+	btn_row.add_child(_offline_double_button)
 
 	return overlay
 
@@ -805,7 +826,8 @@ func _process(delta: float) -> void:
 	var zone_unlocks: Array = step_result.get("zone_unlocks", [])
 	if not zone_unlocks.is_empty():
 		_arena.add_zone_unlocks(zone_unlocks)
-		_audio.play_prestige_chord()
+		var last_z: Dictionary = zone_unlocks[zone_unlocks.size() - 1]
+		_audio.play_zone_discovery(int(last_z.get("zone_index", 0)))
 
 	var milestones: Array = step_result.get("milestones", [])
 	if not milestones.is_empty():
@@ -817,6 +839,11 @@ func _process(delta: float) -> void:
 		_arena.add_challenge_completions(challenges_completed)
 		_audio.play_prestige_chord()
 		_save_game()
+
+	var bounties_ready: Array = step_result.get("bounties_ready", [])
+	if not bounties_ready.is_empty():
+		_arena.add_bounties_ready(bounties_ready)
+		_audio.play_upgrade()
 
 	_clock_tick_timer += dt
 	if _clock_tick_timer >= 1.0:
@@ -958,6 +985,7 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_sync_store_window(hud)
 	if _settings_window != null and _settings_window.is_open():
 		_settings_window.update_stats(hud)
+		_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
 
 
 func _on_playfield_tapped() -> void:
@@ -1084,22 +1112,121 @@ func _on_research_requested(key: String) -> void:
 func _on_overdrive_requested() -> void:
 	if _sim == null:
 		return
-	_sim.activate_overdrive(7200.0)
-	_audio.play_prestige_chord()
-	var hud: Dictionary = _sim.get_hud_snapshot()
-	_refresh_ui(hud)
-	_save_game()
+	var apply_od := func(ok: bool) -> void:
+		if not ok or _sim == null:
+			return
+		_sim.activate_overdrive(7200.0)
+		_audio.play_prestige_chord()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
+		_save_game()
+	if _store_services != null:
+		_store_services.request_rewarded_ad("overdrive_2h", apply_od)
+	else:
+		apply_od.call(true)
 
 
 func _on_offline_double_pressed() -> void:
 	_offline_overlay.visible = false
 	if _sim == null:
 		return
-	var bonus: float = _sim.claim_offline_double_bonus()
-	if bonus > 0.0:
-		_audio.play_upgrade()
-		_refresh_ui()
+	var apply_double := func(ok: bool) -> void:
+		if not ok or _sim == null:
+			return
+		var bonus: float = _sim.claim_offline_double_bonus()
+		if bonus > 0.0:
+			_audio.play_upgrade()
+			_refresh_ui()
+			_save_game()
+	if _store_services != null:
+		_store_services.request_rewarded_ad("offline_double", apply_double)
+	else:
+		apply_double.call(true)
+
+
+func _on_bounty_claim_requested(slot: int) -> void:
+	if _sim == null:
+		return
+	var rep: Dictionary = _sim.claim_bounty(slot)
+	if bool(rep.get("claimed", false)):
+		_audio.play_comet_chime()
+		_vibrate(18)
+		_arena.add_daily_claim_toast(String(rep.get("summary", "Bounty Claimed!")))
+		var now_ts := int(Time.get_unix_time_from_system())
+		var completed_res: Array = _sim.tick_clock(now_ts)
+		if not completed_res.is_empty():
+			_arena.add_research_completions(completed_res)
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
 		_save_game()
+
+
+func _on_orb_skin_selected(skin_key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.equip_orb_skin(skin_key):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_trail_style_selected(style_key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.equip_trail_style(style_key):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_supporter_purchase_requested() -> void:
+	if _sim == null:
+		return
+	var on_done := func(success: bool) -> void:
+		if not success or _sim == null:
+			if _settings_window != null:
+				_settings_window.update_supporter_status(_sim.get_hud_snapshot().get("supporter_pack_owned", false), "Purchase cancelled.")
+			return
+		_sim.set_supporter_pack_owned(true)
+		_audio.play_prestige_chord()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
+		if _settings_window != null:
+			_settings_window.update_supporter_status(true, "★ Cosmic Supporter Pack activated! Thank you!")
+			_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
+		_save_game()
+	if _store_services != null:
+		_store_services.purchase_supporter_pack(on_done)
+	else:
+		on_done.call(true)
+
+
+func _on_supporter_restore_requested() -> void:
+	if _sim == null:
+		return
+	var on_restored := func(owned: bool) -> void:
+		if _sim == null:
+			return
+		if owned:
+			_sim.set_supporter_pack_owned(true)
+			_audio.play_prestige_chord()
+			_refresh_ui()
+			if _settings_window != null:
+				_settings_window.update_supporter_status(true, "★ Supporter Pack restored!")
+				_settings_window.update_cosmetics(_sim.get_orb_skins(), _sim.get_trail_styles())
+			_save_game()
+		else:
+			var already := bool(_sim.get_hud_snapshot().get("supporter_pack_owned", false))
+			if _settings_window != null:
+				_settings_window.update_supporter_status(already, "★ Supporter Pack already active." if already else "No previous store purchase found on this device.")
+	if _store_services != null:
+		_store_services.restore_purchases(on_restored)
+	else:
+		on_restored.call(false)
 
 
 func _on_prestige_requested() -> void:
@@ -1369,7 +1496,11 @@ func _load_game() -> void:
 			var rem_mins := mins % 60
 			var dur_txt := ("%dh %dm" % [hrs, rem_mins]) if hrs > 0 else ("%dm %ds" % [mins, elapsed % 60])
 			var e_fmt := String(report.get("energy_formatted", "0"))
-			_offline_desc_label.text = "While you were away (%s), your automated climb harvested:\n\n+%s ⚡ ENERGY" % [dur_txt, e_fmt]
+			var is_supporter := bool(_sim.get_hud_snapshot().get("supporter_pack_owned", false))
+			if _offline_double_button != null:
+				_offline_double_button.visible = not is_supporter
+			var bonus_note := "\n★ Ad-Free 2× Supporter Bonus Applied!" if is_supporter else ""
+			_offline_desc_label.text = "While you were away (%s), your automated climb harvested:\n\n+%s ⚡ ENERGY%s" % [dur_txt, e_fmt, bonus_note]
 			_offline_overlay.visible = true
 
 

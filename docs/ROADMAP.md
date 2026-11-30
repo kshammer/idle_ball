@@ -43,9 +43,14 @@
 - [x] **Daily Resonance Check-In Streak:** Forgiving 7-day check-in streak (48h grace gap) in the `LAB` tab awarding Energy, Overdrive, Starlight Shards, and Day-7 permanent Daily Mastery (`+10%` Energy/stack up to `2.0×`).
 - [x] **Mobile Safe-Area Insets & Active Challenge Pill:** Dynamic notch/safe-area inset margins (`DisplayServer.get_display_safe_area()`, safely guarded in headless mode) and an unobtrusive playfield Trial status pill during active Cosmic Challenges.
 
-### Milestone 10 — App Store / Google Play Packaging (Next)
+### Milestone 10 — Cosmic Bounties, Unlockable Orb Skins & Trails, Atmospheric Zone Gates & App Store Services [DONE]
+- [x] **Cosmic Bounties (Short-Session Contracts):** 3 always-active tier-gated non-duplicate contracts (*Land Bounces*, *Cross Sky Rings*, *Perfect Bounces*, *Catch Comets*, *Meteor Slams*, *Single-Climb Altitude*) in the `GOALS` tab with live progress, completion toasts, every-3rd-bounty `-10m Lab / +15m Overdrive` bonus, and permanent Bounty Mastery (`+5%` per 5 completed, up to `2.0×`).
+- [x] **Unlockable Orb Skins & Harmonic Trail Styles:** 6 calm lo-fi pastel Orb Skins (*Vapor Pulse*, *Sakura Bloom*, *Prism Facet*, *Solar Halo*, *Void Eclipse*, *Astral Crown*) and 4 Harmonic Trail Styles (*Silk Ribbon*, *Starlight Beads*, *Prism Helix*, *Nebula Mist*) earned via progression milestones and equippable live in `SettingsWindow` with full persistence.
+- [x] **Atmospheric Sky Zone Gates & Discovery Moments:** World-anchored delicate side-bracket Zone threshold markers (zero full-width stripes), calm expanding translucent Zone Discovery Halo (`max alpha 0.30`), and rising pentatonic discovery chord (`HarmonicAudio.play_zone_discovery()`).
+- [x] **App Store Services & Cosmic Supporter Pack:** Headless-safe `store_services.gd` bridge for native Google Play Billing / StoreKit 2 & opt-in Rewarded Ads, wired to `Overdrive`, `2× Offline`, and the one-time *Cosmic Supporter Pack* (`+1` Lab slot, `24h` & ad-free `2×` offline earnings, instant access to all skins & trails).
+
+### Milestone 11 — Cross-Compile Export Presets & Final App Store Polish (Next)
 - [ ] **App Store Polish Assets:** Splash screen, adaptive mobile app icon, and portrait orientation lock manifest configuration.
-- [ ] **Native Store SDK Bridges:** Wire Google Play Billing / StoreKit 2 to *Cosmic Supporter Pack* (`2×` offline, `+1` Lab slot, `24h` offline cap) and AdMob/Unity Ads opt-in hooks to `activate_overdrive()` & `claim_offline_double_bonus()`.
 - [ ] **Cross-Compile Release Artifacts:** `aarch64-linux-android` + `aarch64-apple-ios` Rust release libraries and Godot Android AAB / iOS Xcode export presets.
 
 ---

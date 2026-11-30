@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounties::BountyReadyEvent;
 use crate::economy::{
     BASE_MAX_CHARGE, MilestoneUnlockEvent, STAGE_THREE_TRIGGER_ALTITUDE,
     STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone, sky_zone_for_altitude,
@@ -231,6 +232,7 @@ pub struct StepOutput {
     pub rings: Vec<RingCollectEvent>,
     pub milestones: Vec<MilestoneUnlockEvent>,
     pub challenges_completed: Vec<ChallengeCompleteEvent>,
+    pub bounties_ready: Vec<BountyReadyEvent>,
     pub auto_bought: Vec<UpgradeId>,
     pub rocket_ignited: bool,
     pub stage_two_ignited: bool,

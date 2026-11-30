@@ -250,6 +250,18 @@ func play_comet_chime() -> void:
 	_spawn_voice(1174.66, 0.10, 0.74, 4.4, 0.10, 0.135, 0.010)
 
 
+func play_zone_discovery(zone_index: int) -> void:
+	if _muted:
+		return
+	# Dreamy 4-note rising pentatonic swell transposed smoothly upward by zone index
+	var semitone_shift := clampi(zone_index, 0, 8)
+	var ratio := pow(2.0, float(semitone_shift) / 12.0)
+	_spawn_voice(261.63 * ratio, 0.13, 0.85, 3.2, 0.12, 0.000, 0.036)
+	_spawn_voice(329.63 * ratio, 0.12, 0.90, 3.0, 0.12, 0.065, 0.036)
+	_spawn_voice(392.00 * ratio, 0.12, 0.95, 2.9, 0.14, 0.130, 0.040)
+	_spawn_voice(587.33 * ratio, 0.11, 1.05, 2.7, 0.14, 0.195, 0.044)
+
+
 func play_prestige_chord() -> void:
 	if _muted:
 		return

@@ -1,11 +1,12 @@
 use godot::prelude::*;
 use idle_core::{
-    ASTRAL_BEACON_MAX_STAGE, BulkMode, ChallengeCompleteEvent, ChallengeId, ChallengeView,
-    ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView, PeakEvent,
-    PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, ResearchCompleteEvent, ResearchId,
-    ResearchView, RingCollectEvent, Simulation, SkyRingView, UpgradeId, UpgradeView, VoidRelicId,
-    VoidRelicView, ZoneUnlockEvent, astral_beacon_stage_cost, astral_beacon_stage_name,
-    format_altitude, format_duration_secs, format_number, format_rate,
+    ASTRAL_BEACON_MAX_STAGE, BountyReadyEvent, BountyView, BulkMode, ChallengeCompleteEvent,
+    ChallengeId, ChallengeView, ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent,
+    MilestoneView, OrbSkinId, OrbSkinView, PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView,
+    PulseEvent, ResearchCompleteEvent, ResearchId, ResearchView, RingCollectEvent, Simulation,
+    SkyRingView, TrailStyleId, TrailStyleView, UpgradeId, UpgradeView, VoidRelicId, VoidRelicView,
+    ZoneUnlockEvent, astral_beacon_stage_cost, astral_beacon_stage_name, format_altitude,
+    format_duration_secs, format_number, format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -59,6 +60,11 @@ impl IdleSim {
             .iter()
             .map(challenge_complete_to_dict)
             .collect();
+        let bounties_ready: Array<VarDictionary> = output
+            .bounties_ready
+            .iter()
+            .map(bounty_ready_to_dict)
+            .collect();
         let auto_bought: Array<GString> = output
             .auto_bought
             .iter()
@@ -74,6 +80,7 @@ impl IdleSim {
             "rings" => &rings,
             "milestones" => &milestones,
             "challenges_completed" => &challenges_completed,
+            "bounties_ready" => &bounties_ready,
             "auto_bought" => &auto_bought,
             "rocket_ignited" => output.rocket_ignited,
             "stage_two_ignited" => output.stage_two_ignited,
@@ -241,7 +248,14 @@ impl IdleSim {
             "daily_streak" => i64::from(self.sim.daily_streak()),
             "daily_mastery_stacks" => i64::from(self.sim.daily_mastery_stacks()),
             "daily_mastery_multiplier" => self.sim.daily_mastery_multiplier(),
+            "daily_mastery_bonus_pct" => i64::from(self.sim.daily_mastery_stacks().saturating_mul(10)),
             "can_claim_daily_reward" => self.sim.can_claim_daily_reward_at_clock(),
+            "bounties_completed_total" => i64::try_from(self.sim.bounties_completed_total()).unwrap_or(i64::MAX),
+            "bounty_mastery_bonus_pct" => ((self.sim.bounty_mastery_multiplier() - 1.0) * 100.0).round() as i64,
+            "claimable_bounty_count" => i64::from(self.sim.claimable_bounty_count()),
+            "active_orb_skin_key" => self.sim.active_orb_skin().as_key(),
+            "active_trail_style_key" => self.sim.active_trail_style().as_key(),
+            "supporter_pack_owned" => self.sim.supporter_pack_owned(),
             "next_goal_text" => next_goal.as_str(),
             "active_research_count" => self.sim.active_research_count() as i64,
             "max_research_slots" => self.sim.max_research_slots() as i64,
@@ -304,6 +318,7 @@ impl IdleSim {
                     + self.sim.affordable_prestige_count()
                     + self.sim.affordable_void_relic_count()
                     + self.sim.affordable_research_count()
+                    + self.sim.claimable_bounty_count()
                     + u32::from(self.sim.can_prestige())
                     + u32::from(self.sim.can_cosmic_fold())
                     + u32::from(self.sim.can_build_astral_beacon())
@@ -442,6 +457,75 @@ impl IdleSim {
             "mastery_stacks_after" => i64::from(rep.mastery_stacks_after),
             "summary" => rep.summary.as_str(),
         }
+    }
+
+    /// Returns UI snapshot dictionaries for all 3 active Cosmic Bounties.
+    #[func]
+    pub fn get_bounties(&self) -> Array<VarDictionary> {
+        self.sim
+            .bounties()
+            .iter()
+            .map(bounty_view_to_dict)
+            .collect()
+    }
+
+    /// Claims a completed Cosmic Bounty at `slot` and rolls a fresh contract.
+    #[func]
+    pub fn claim_bounty(&mut self, slot: i64) -> VarDictionary {
+        if slot < 0 {
+            return vdict! { "claimed" => false };
+        }
+        let rep = self.sim.claim_bounty(slot as usize);
+        vdict! {
+            "claimed" => rep.claimed,
+            "slot" => rep.slot as i64,
+            "energy_gained" => rep.energy_gained,
+            "energy_formatted" => format_number(rep.energy_gained).as_str(),
+            "bonus_research_secs" => rep.bonus_research_secs as i64,
+            "bonus_overdrive_secs" => rep.bonus_overdrive_secs,
+            "bounties_completed_total" => i64::try_from(rep.bounties_completed_total).unwrap_or(i64::MAX),
+            "summary" => rep.summary.as_str(),
+        }
+    }
+
+    /// Returns UI snapshot dictionaries for all 6 unlockable Orb Skins.
+    #[func]
+    pub fn get_orb_skins(&self) -> Array<VarDictionary> {
+        self.sim.orb_skins().iter().map(orb_skin_to_dict).collect()
+    }
+
+    /// Equips an unlocked Orb Skin by `key`.
+    #[func]
+    pub fn equip_orb_skin(&mut self, key: GString) -> bool {
+        let Some(id) = OrbSkinId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.equip_orb_skin(id)
+    }
+
+    /// Returns UI snapshot dictionaries for all 4 unlockable Harmonic Trail Styles.
+    #[func]
+    pub fn get_trail_styles(&self) -> Array<VarDictionary> {
+        self.sim
+            .trail_styles()
+            .iter()
+            .map(trail_style_to_dict)
+            .collect()
+    }
+
+    /// Equips an unlocked Harmonic Trail Style by `key`.
+    #[func]
+    pub fn equip_trail_style(&mut self, key: GString) -> bool {
+        let Some(id) = TrailStyleId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.equip_trail_style(id)
+    }
+
+    /// Sets the one-time Cosmic Supporter Pack entitlement (grants +1 Lab slot, 24h 2x offline, all skins/trails).
+    #[func]
+    pub fn set_supporter_pack_owned(&mut self, owned: bool) {
+        self.sim.set_supporter_pack_owned(owned);
     }
 
     /// Activates or extends `+50% Overdrive Energy` boost (e.g. 7200s = 2h).
@@ -738,6 +822,45 @@ fn void_relic_to_dict(relic: &VoidRelicView) -> VarDictionary {
         "effect_label" => relic.effect_label.as_str(),
         "can_afford" => relic.can_afford,
         "is_maxed" => relic.is_maxed,
+    }
+}
+
+fn bounty_ready_to_dict(ev: &BountyReadyEvent) -> VarDictionary {
+    vdict! {
+        "slot" => ev.slot as i64,
+        "title" => ev.title.as_str(),
+    }
+}
+
+fn bounty_view_to_dict(b: &BountyView) -> VarDictionary {
+    vdict! {
+        "slot" => b.slot as i64,
+        "kind_key" => b.kind_key,
+        "title" => b.title.as_str(),
+        "progress_label" => b.progress_label.as_str(),
+        "progress_frac" => b.progress_frac,
+        "is_complete" => b.is_complete,
+        "reward_preview" => b.reward_preview.as_str(),
+    }
+}
+
+fn orb_skin_to_dict(s: &OrbSkinView) -> VarDictionary {
+    vdict! {
+        "key" => s.key,
+        "name" => s.name,
+        "unlock_hint" => s.unlock_hint,
+        "unlocked" => s.unlocked,
+        "equipped" => s.equipped,
+    }
+}
+
+fn trail_style_to_dict(t: &TrailStyleView) -> VarDictionary {
+    vdict! {
+        "key" => t.key,
+        "name" => t.name,
+        "unlock_hint" => t.unlock_hint,
+        "unlocked" => t.unlocked,
+        "equipped" => t.equipped,
     }
 }
 

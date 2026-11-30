@@ -5,6 +5,10 @@ signal theme_selected(theme_id: int)
 signal synth_selected(synth_id: int)
 signal volume_changed(vol_linear: float)
 signal haptics_toggled(enabled: bool)
+signal orb_skin_selected(skin_key: String)
+signal trail_style_selected(style_key: String)
+signal supporter_purchase_requested()
+signal supporter_restore_requested()
 signal save_export_requested()
 signal save_import_requested(code: String)
 signal closed()
@@ -24,13 +28,21 @@ var _synth_buttons: Array[Button] = []
 var _vol_label: Label
 var _vol_slider: HSlider
 var _haptics_button: Button
+var _orb_skin_grid: GridContainer
+var _orb_skin_buttons: Array[Dictionary] = []
+var _trail_style_grid: GridContainer
+var _trail_style_buttons: Array[Dictionary] = []
 var _stats_label: Label
 var _save_code_input: LineEdit
 var _backup_status_label: Label
+var _supporter_button: Button
+var _supporter_restore_button: Button
+var _supporter_status_label: Label
 
 var _pill_active_style: StyleBoxFlat
 var _pill_inactive_style: StyleBoxFlat
 var _pill_gold_style: StyleBoxFlat
+var _pill_locked_style: StyleBoxFlat
 
 
 func _ready() -> void:
@@ -109,6 +121,7 @@ func _ensure_ui() -> void:
 	_pill_active_style = _make_box_style(Color(0.09, 0.24, 0.34, 0.96), Color(0.48, 0.88, 0.94, 0.92), 12, 10, 8)
 	_pill_inactive_style = _make_box_style(Color(0.09, 0.04, 0.19, 0.82), Color(0.48, 0.30, 0.66, 0.46), 12, 10, 8)
 	_pill_gold_style = _make_box_style(Color(0.24, 0.12, 0.32, 0.96), Color(0.96, 0.78, 0.50, 0.92), 12, 12, 8)
+	_pill_locked_style = _make_box_style(Color(0.07, 0.03, 0.14, 0.72), Color(0.36, 0.22, 0.50, 0.36), 12, 10, 8)
 
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -146,6 +159,26 @@ func _ensure_ui() -> void:
 		btn.pressed.connect(func() -> void: set_active_synth(idx, true))
 		synth_row.add_child(btn)
 		_synth_buttons.append(btn)
+
+	# 2b. Orb Skin Picker (2x3 Grid)
+	var skin_card := _make_section_card("ORB SKIN (EARNED COSMETICS)")
+	content.add_child(skin_card)
+	_orb_skin_grid = GridContainer.new()
+	_orb_skin_grid.name = "OrbSkinGrid"
+	_orb_skin_grid.columns = 3
+	_orb_skin_grid.add_theme_constant_override("h_separation", 8)
+	_orb_skin_grid.add_theme_constant_override("v_separation", 8)
+	skin_card.get_child(0).add_child(_orb_skin_grid)
+
+	# 2c. Harmonic Trail Style Picker (2x2 Grid)
+	var trail_card := _make_section_card("HARMONIC TRAIL STYLE")
+	content.add_child(trail_card)
+	_trail_style_grid = GridContainer.new()
+	_trail_style_grid.name = "TrailStyleGrid"
+	_trail_style_grid.columns = 2
+	_trail_style_grid.add_theme_constant_override("h_separation", 8)
+	_trail_style_grid.add_theme_constant_override("v_separation", 8)
+	trail_card.get_child(0).add_child(_trail_style_grid)
 
 	# 3. Audio Volume & Mobile Haptics
 	var audio_card := _make_section_card("AUDIO & HAPTICS")
@@ -227,6 +260,53 @@ func _ensure_ui() -> void:
 	_backup_status_label.add_theme_font_size_override("font_size", 15)
 	_backup_status_label.add_theme_color_override("font_color", Color(0.56, 0.94, 0.84, 0.95))
 	backup_vbox.add_child(_backup_status_label)
+
+	# 6. Cosmic Supporter Pack Card (Ethical one-time entitlement)
+	var sup_card := _make_section_card("★ COSMIC SUPPORTER PACK")
+	content.add_child(sup_card)
+	var sup_vbox: VBoxContainer = sup_card.get_child(0)
+
+	var sup_desc := Label.new()
+	sup_desc.text = "One-time thank-you pack: +1 Permanent Lab Slot • 24h & Ad-Free 2× Offline Earnings • Instant access to all 6 Orb Skins & 4 Trail Styles."
+	sup_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sup_desc.add_theme_font_size_override("font_size", 15)
+	sup_desc.add_theme_color_override("font_color", Color(0.88, 0.86, 0.98, 0.90))
+	sup_vbox.add_child(sup_desc)
+
+	var sup_row := HBoxContainer.new()
+	sup_row.add_theme_constant_override("separation", 10)
+	sup_vbox.add_child(sup_row)
+
+	_supporter_button = _make_option_button("SupporterPackButton", "UNLOCK SUPPORTER PACK ★")
+	_supporter_button.custom_minimum_size = Vector2(0, 48)
+	_supporter_button.add_theme_stylebox_override("normal", _pill_gold_style)
+	_supporter_button.add_theme_stylebox_override("hover", _pill_gold_style)
+	_supporter_button.add_theme_stylebox_override("pressed", _pill_gold_style)
+	_supporter_button.add_theme_stylebox_override("disabled", _pill_active_style)
+	_supporter_button.add_theme_color_override("font_color", Color(0.99, 0.94, 0.78, 1.0))
+	_supporter_button.add_theme_color_override("font_disabled_color", Color(0.90, 0.99, 0.98, 1.0))
+	_supporter_button.pressed.connect(func() -> void:
+		if not _supporter_button.disabled:
+			supporter_purchase_requested.emit()
+	)
+	sup_row.add_child(_supporter_button)
+
+	_supporter_restore_button = _make_option_button("RestorePurchasesButton", "RESTORE")
+	_supporter_restore_button.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_supporter_restore_button.custom_minimum_size = Vector2(126, 48)
+	_supporter_restore_button.add_theme_stylebox_override("normal", _pill_inactive_style)
+	_supporter_restore_button.add_theme_stylebox_override("hover", _pill_active_style)
+	_supporter_restore_button.add_theme_stylebox_override("pressed", _pill_active_style)
+	_supporter_restore_button.add_theme_color_override("font_color", Color(0.86, 0.90, 0.98, 0.92))
+	_supporter_restore_button.pressed.connect(func() -> void: supporter_restore_requested.emit())
+	sup_row.add_child(_supporter_restore_button)
+
+	_supporter_status_label = Label.new()
+	_supporter_status_label.name = "SupporterStatusLabel"
+	_supporter_status_label.text = ""
+	_supporter_status_label.add_theme_font_size_override("font_size", 14)
+	_supporter_status_label.add_theme_color_override("font_color", Color(0.56, 0.96, 0.84, 0.95))
+	sup_vbox.add_child(_supporter_status_label)
 
 	_refresh_option_styles()
 
@@ -367,6 +447,7 @@ func update_stats(hud: Dictionary) -> void:
 		+ "Lifetime Energy: %s ⚡   •   Bounces: %d\n"
 		+ "Perfect Bounces: %d   •   Sky Rings: %d\n"
 		+ "Horizon Shifts: %d   •   Cosmic Folds: %d\n"
+		+ "Daily Mastery: +%d%%   •   Bounties: %d (+%d%%)\n"
 		+ "Research: %d/%d   •   Challenges: %d/%d   •   Beacon: %d/%d"
 	) % [
 		time_str,
@@ -377,6 +458,9 @@ func update_stats(hud: Dictionary) -> void:
 		int(hud.get("total_rings_collected", 0)),
 		int(hud.get("lifetime_prestiges", hud.get("prestige_count", 0))),
 		int(hud.get("cosmic_fold_count", 0)),
+		int(hud.get("daily_mastery_bonus_pct", 0)),
+		int(hud.get("bounties_completed_total", 0)),
+		int(hud.get("bounty_mastery_bonus_pct", 0)),
 		int(hud.get("completed_research_count", 0)),
 		int(hud.get("total_research_count", 10)),
 		int(hud.get("completed_challenge_count", 0)),
@@ -384,6 +468,118 @@ func update_stats(hud: Dictionary) -> void:
 		int(hud.get("astral_beacon_stage", 0)),
 		int(hud.get("astral_beacon_max_stage", 5)),
 	]
+	update_supporter_status(bool(hud.get("supporter_pack_owned", false)))
+
+
+func update_cosmetics(skins: Array, trails: Array) -> void:
+	_ensure_ui()
+	while _orb_skin_buttons.size() < skins.size():
+		var idx := _orb_skin_buttons.size()
+		var btn := _make_option_button("OrbSkinBtn%d" % idx, "")
+		btn.custom_minimum_size = Vector2(0, 54)
+		btn.add_theme_font_size_override("font_size", 13)
+		btn.pressed.connect(func() -> void: _on_orb_skin_btn_pressed(idx))
+		_orb_skin_grid.add_child(btn)
+		_orb_skin_buttons.append({"key": "", "unlocked": false, "btn": btn})
+	for i in range(skins.size()):
+		var s: Dictionary = skins[i]
+		var entry: Dictionary = _orb_skin_buttons[i]
+		var key := String(s.get("key", ""))
+		var unlocked := bool(s.get("unlocked", false))
+		var equipped := bool(s.get("equipped", false))
+		entry["key"] = key
+		entry["unlocked"] = unlocked
+		var btn: Button = entry["btn"]
+		if unlocked:
+			btn.text = ("★ " if equipped else "") + String(s.get("name", ""))
+			btn.disabled = false
+			btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			var st := _pill_active_style if equipped else _pill_inactive_style
+			btn.add_theme_stylebox_override("normal", st)
+			btn.add_theme_stylebox_override("hover", _pill_active_style)
+			btn.add_theme_stylebox_override("pressed", _pill_active_style)
+			btn.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0, 1.0) if equipped else Color(0.84, 0.80, 0.96, 0.92))
+		else:
+			btn.text = "🔒 %s\n%s" % [String(s.get("name", "")), String(s.get("unlock_hint", ""))]
+			btn.disabled = true
+			btn.mouse_default_cursor_shape = Control.CURSOR_ARROW
+			btn.add_theme_stylebox_override("disabled", _pill_locked_style)
+			btn.add_theme_color_override("font_disabled_color", Color(0.62, 0.56, 0.74, 0.78))
+
+	while _trail_style_buttons.size() < trails.size():
+		var idx := _trail_style_buttons.size()
+		var btn := _make_option_button("TrailStyleBtn%d" % idx, "")
+		btn.custom_minimum_size = Vector2(0, 52)
+		btn.add_theme_font_size_override("font_size", 14)
+		btn.pressed.connect(func() -> void: _on_trail_style_btn_pressed(idx))
+		_trail_style_grid.add_child(btn)
+		_trail_style_buttons.append({"key": "", "unlocked": false, "btn": btn})
+	for i in range(trails.size()):
+		var t: Dictionary = trails[i]
+		var entry: Dictionary = _trail_style_buttons[i]
+		var key := String(t.get("key", ""))
+		var unlocked := bool(t.get("unlocked", false))
+		var equipped := bool(t.get("equipped", false))
+		entry["key"] = key
+		entry["unlocked"] = unlocked
+		var btn: Button = entry["btn"]
+		if unlocked:
+			btn.text = ("★ " if equipped else "") + String(t.get("name", ""))
+			btn.disabled = false
+			btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			var st := _pill_gold_style if equipped else _pill_inactive_style
+			btn.add_theme_stylebox_override("normal", st)
+			btn.add_theme_stylebox_override("hover", _pill_gold_style)
+			btn.add_theme_stylebox_override("pressed", _pill_gold_style)
+			btn.add_theme_color_override("font_color", Color(0.99, 0.94, 0.78, 1.0) if equipped else Color(0.84, 0.80, 0.96, 0.92))
+		else:
+			btn.text = "🔒 %s • %s" % [String(t.get("name", "")), String(t.get("unlock_hint", ""))]
+			btn.disabled = true
+			btn.mouse_default_cursor_shape = Control.CURSOR_ARROW
+			btn.add_theme_stylebox_override("disabled", _pill_locked_style)
+			btn.add_theme_color_override("font_disabled_color", Color(0.62, 0.56, 0.74, 0.78))
+
+
+func update_supporter_status(owned: bool, status_msg: String = "") -> void:
+	_ensure_ui()
+	if owned:
+		_supporter_button.text = "★ SUPPORTER ACTIVE ★"
+		_supporter_button.disabled = true
+		_supporter_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	else:
+		_supporter_button.text = "UNLOCK SUPPORTER PACK ★"
+		_supporter_button.disabled = false
+		_supporter_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	if not status_msg.is_empty():
+		_supporter_status_label.text = status_msg
+
+
+func get_orb_skin_button_count() -> int:
+	_ensure_ui()
+	return _orb_skin_buttons.size()
+
+
+func get_trail_style_button_count() -> int:
+	_ensure_ui()
+	return _trail_style_buttons.size()
+
+
+func _on_orb_skin_btn_pressed(idx: int) -> void:
+	if idx >= 0 and idx < _orb_skin_buttons.size():
+		var entry: Dictionary = _orb_skin_buttons[idx]
+		if bool(entry.get("unlocked", false)):
+			var key := String(entry.get("key", ""))
+			if not key.is_empty():
+				orb_skin_selected.emit(key)
+
+
+func _on_trail_style_btn_pressed(idx: int) -> void:
+	if idx >= 0 and idx < _trail_style_buttons.size():
+		var entry: Dictionary = _trail_style_buttons[idx]
+		if bool(entry.get("unlocked", false)):
+			var key := String(entry.get("key", ""))
+			if not key.is_empty():
+				trail_style_selected.emit(key)
 
 
 func _refresh_option_styles() -> void:
