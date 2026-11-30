@@ -44,6 +44,7 @@ var _squash_x: float = 1.0
 var _rocket_burn_remaining: float = 0.0
 var _rocket_burn_duration: float = 0.0
 var _stage_two_active: bool = false
+var _stage_three_active: bool = false
 var _meteor_intensity: float = 0.0
 var _booster_rocket_level: int = 0
 var _orbital_drones_level: int = 0
@@ -178,6 +179,7 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_rocket_burn_remaining = float(hud.get("rocket_burn_remaining", 0.0))
 		_rocket_burn_duration = float(hud.get("rocket_burn_duration", 0.0))
 		_stage_two_active = bool(hud.get("stage_two_active", false))
+		_stage_three_active = bool(hud.get("stage_three_active", false))
 		_meteor_intensity = clampf(float(hud.get("meteor_intensity", 0.0)), 0.0, 1.0)
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 		_orbital_drones_level = int(hud.get("orbital_drones_level", 0))
@@ -254,18 +256,23 @@ func add_pulse(pulse: Dictionary) -> void:
 func add_ring_collects(rings: Array) -> void:
 	for ring in rings:
 		var alt := float(ring.get("altitude", 0.0))
+		var is_prism := bool(ring.get("is_prism", false))
 		_ring_bursts.append({
 			"altitude": alt,
+			"is_prism": is_prism,
 			"age": 0.0,
-			"duration": 0.55,
+			"duration": 0.65 if is_prism else 0.55,
 		})
 		if _ring_bursts.size() > 12:
 			_ring_bursts.pop_front()
 		var energy_label := String(ring.get("energy_label", ""))
 		var refilled := bool(ring.get("charge_refilled", false))
-		var txt := ("%s  +1⚡" % energy_label) if refilled else energy_label
+		var charge_tag := (" +2⚡" if is_prism else " +1⚡") if refilled else ""
+		var prefix := "★ PRISM " if is_prism else ""
+		var txt := "%s%s%s" % [prefix, energy_label, charge_tag]
 		if not txt.is_empty():
-			_spawn_popup(alt, txt, Color(0.56, 0.94, 0.96, 1.0), 0.90, -28.0, 1.05)
+			var col := Color(0.98, 0.86, 0.48, 1.0) if is_prism else Color(0.56, 0.94, 0.96, 1.0)
+			_spawn_popup(alt, txt, col, 0.98 if is_prism else 0.90, -28.0, 1.15 if is_prism else 1.05)
 
 
 func add_landings(landings: Array) -> void:
@@ -289,6 +296,9 @@ func add_landings(landings: Array) -> void:
 		var meteor_mult := float(landing.get("meteor_multiplier", 1.0))
 		if meteor_mult >= 1.25:
 			_spawn_popup(0.0, "SLAM %.1fx" % meteor_mult, Color(0.96, 0.78, 0.50, 1.0), 1.0, -48.0, 0.92)
+		var cap_pct := int(landing.get("capacitor_boost_pct", 0))
+		if cap_pct >= 5:
+			_spawn_popup(0.0, "SLINGSHOT +%d%%" % cap_pct, Color(0.76, 0.64, 0.98, 1.0), 1.0, 56.0, 0.92)
 
 
 func add_peaks(peaks: Array) -> void:
@@ -357,6 +367,7 @@ func clear_effects() -> void:
 	_rocket_burn_remaining = 0.0
 	_rocket_burn_duration = 0.0
 	_stage_two_active = false
+	_stage_three_active = false
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
@@ -744,31 +755,46 @@ func _draw_sky_rings(rect: Rect2, cx: float, orb_r: float) -> void:
 	for r_data in _sky_rings:
 		var alt := float(r_data.get("altitude", 0.0))
 		var collected := bool(r_data.get("collected", false))
+		var is_prism := bool(r_data.get("is_prism", false))
 		var y := _alt_to_y(rect, alt)
 		if y < rect.position.y + 16.0 or y > rect.position.y + rect.size.y * 0.83:
 			continue
-		var alpha := 0.16 if collected else 0.62
-		var rim_col := Color(0.76, 0.64, 0.96, alpha * 0.55) if collected else Color(0.50, 0.90, 0.96, alpha)
-		var glow_col := Color(0.92, 0.54, 0.80, alpha * 0.28)
+		var alpha := 0.16 if collected else (0.76 if is_prism else 0.62)
+		var rim_col: Color
+		var glow_col: Color
+		if is_prism:
+			rim_col = Color(0.98, 0.86, 0.48, alpha) if not collected else Color(0.96, 0.80, 0.48, alpha * 0.5)
+			glow_col = Color(0.96, 0.66, 0.44, alpha * 0.34)
+		else:
+			rim_col = Color(0.76, 0.64, 0.96, alpha * 0.55) if collected else Color(0.50, 0.90, 0.96, alpha)
+			glow_col = Color(0.92, 0.54, 0.80, alpha * 0.28)
 		var pts := PackedVector2Array()
 		var segs := 28
 		for i in range(segs + 1):
 			var a := (float(i) / float(segs)) * TAU
 			pts.append(Vector2(cx + cos(a) * rx, y + sin(a) * ry))
-		draw_polyline(pts, glow_col, 7.0, true)
-		draw_polyline(pts, rim_col, 2.2, true)
+		draw_polyline(pts, glow_col, 8.5 if is_prism else 7.0, true)
+		draw_polyline(pts, rim_col, 2.8 if is_prism else 2.2, true)
+		if is_prism and not collected:
+			var inner_pts := PackedVector2Array()
+			for i in range(segs + 1):
+				var a := (float(i) / float(segs)) * TAU
+				inner_pts.append(Vector2(cx + cos(a) * rx * 0.84, y + sin(a) * ry * 0.84))
+			draw_polyline(inner_pts, Color(0.99, 0.94, 0.74, 0.55), 1.4, true)
 
 	for b in _ring_bursts:
 		var t := clampf(float(b["age"]) / float(b["duration"]), 0.0, 1.0)
 		var ease_t := 1.0 - pow(1.0 - t, 2.4)
+		var is_prism := bool(b.get("is_prism", false))
 		var y := _alt_to_y(rect, float(b["altitude"]))
-		var bx := rx * (1.0 + 0.75 * ease_t)
-		var by := ry * (1.0 + 0.75 * ease_t)
+		var bx := rx * (1.0 + (0.95 if is_prism else 0.75) * ease_t)
+		var by := ry * (1.0 + (0.95 if is_prism else 0.75) * ease_t)
 		var b_pts := PackedVector2Array()
 		for i in range(29):
 			var a := (float(i) / 28.0) * TAU
 			b_pts.append(Vector2(cx + cos(a) * bx, y + sin(a) * by))
-		draw_polyline(b_pts, Color(0.98, 0.86, 0.54, (1.0 - t) * 0.55), 2.4, true)
+		var burst_col := Color(0.99, 0.88, 0.52, (1.0 - t) * 0.68) if is_prism else Color(0.98, 0.86, 0.54, (1.0 - t) * 0.55)
+		draw_polyline(b_pts, burst_col, 2.8 if is_prism else 2.4, true)
 
 
 func _draw_orbital_drones(orb_center: Vector2, orb_r: float) -> void:
@@ -950,7 +976,11 @@ func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
 			noz + Vector2(orb_r * 0.068, 0.0),
 			noz + Vector2(0.0, plume_len * 0.42),
 		])
-		if _stage_two_active:
+		if _stage_three_active:
+			draw_colored_polygon(outer_pts, Color(0.78, 0.52, 0.98, 0.78))
+			draw_colored_polygon(mid_pts, Color(0.98, 0.82, 0.48, 0.88))
+			draw_colored_polygon(core_pts, Color(0.98, 0.98, 1.0, 0.96))
+		elif _stage_two_active:
 			draw_colored_polygon(outer_pts, Color(0.48, 0.88, 0.96, 0.72))
 			draw_colored_polygon(mid_pts, Color(0.76, 0.54, 0.98, 0.84))
 			draw_colored_polygon(core_pts, Color(0.98, 0.94, 0.80, 0.95))

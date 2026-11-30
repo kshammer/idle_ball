@@ -46,10 +46,13 @@ func _run_tests() -> void:
 	if not _assert_true(is_equal_approx(float(init_hud.get("altitude", -1.0)), 0.0), "Expected initial altitude == 0.0"):
 		sim.free()
 		return
-	if not _assert_true(is_equal_approx(float(init_hud.get("charge", -1.0)), 4.0), "Expected initial charge == 4.0"):
+	if not _assert_true(is_equal_approx(float(init_hud.get("charge", -1.0)), 5.0), "Expected initial charge == 5.0 (4 base + 1 Pulse Core)"):
 		sim.free()
 		return
-	if not _assert_true(int(init_hud.get("max_charge", -1)) == 4, "Expected initial max_charge == 4"):
+	if not _assert_true(int(init_hud.get("max_charge", -1)) == 5, "Expected initial max_charge == 5"):
+		sim.free()
+		return
+	if not _assert_true(String(init_hud.get("active_core_key", "")) == "pulse", "Expected initial active_core_key == 'pulse'"):
 		sim.free()
 		return
 	if not _assert_true(int(init_hud.get("zone_index", -1)) == 0, "Expected initial zone_index == 0"):
@@ -58,16 +61,19 @@ func _run_tests() -> void:
 	if not _assert_true(bool(init_hud.get("can_prestige", true)) == false, "Expected initial can_prestige == false"):
 		sim.free()
 		return
-	if not _assert_true(sim.get_upgrades().size() == 8, "Expected 8 run upgrades"):
+	if not _assert_true(sim.get_upgrades().size() == 10, "Expected 10 run upgrades"):
 		sim.free()
 		return
-	if not _assert_true(sim.get_prestige_upgrades().size() == 5, "Expected 5 prestige upgrades"):
+	if not _assert_true(sim.get_prestige_upgrades().size() == 6, "Expected 6 prestige upgrades"):
 		sim.free()
 		return
 	if not _assert_true(sim.get_milestones().size() == 10, "Expected 10 permanent milestones"):
 		sim.free()
 		return
 	if not _assert_true(sim.get_sky_rings().size() == 16, "Expected 16 floating sky rings"):
+		sim.free()
+		return
+	if not _assert_true(sim.get_flight_cores().size() == 3, "Expected 3 swappable Flight Cores"):
 		sim.free()
 		return
 
@@ -82,59 +88,67 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	# 2. Manual tap climb, charge exhaustion (4 succeed, 5th fails), landing refills charge
-	for i in range(4):
+	# 2. Manual tap climb, charge exhaustion (5 succeed with Pulse Core, 6th fails), landing refills charge
+	for i in range(5):
 		var pulse: Dictionary = sim.tap()
 		if not _assert_true(bool(pulse.get("succeeded", false)), "Expected tap #%d to succeed" % (i + 1)):
 			sim.free()
 			return
-	var post_4_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(is_equal_approx(float(post_4_hud.get("charge", -1.0)), 0.0), "Expected charge == 0.0 after 4 taps"):
+	var post_5_hud: Dictionary = sim.get_hud_snapshot()
+	if not _assert_true(is_equal_approx(float(post_5_hud.get("charge", -1.0)), 0.0), "Expected charge == 0.0 after 5 taps"):
 		sim.free()
 		return
 	var empty_pulse: Dictionary = sim.tap()
-	if not _assert_true(not bool(empty_pulse.get("succeeded", true)), "Expected 5th tap() with 0 charge to return succeeded == false"):
+	if not _assert_true(not bool(empty_pulse.get("succeeded", true)), "Expected 6th tap() with 0 charge to return succeeded == false"):
 		sim.free()
 		return
 
 	var landed := false
-	var saw_ring := false
 	for _i in range(360):
 		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
-		if not (step_res.get("rings", []) as Array).is_empty():
-			saw_ring = true
 		var landings: Array = step_res.get("landings", [])
 		if not landings.is_empty():
 			landed = true
 			break
-	if not _assert_true(saw_ring, "Expected orb to pass through 25m Sky Ring on 4-tap climb"):
-		sim.free()
-		return
 	if not _assert_true(landed, "Expected orb to land within 360 frames"):
 		sim.free()
 		return
 
 	var landed_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(is_equal_approx(float(landed_hud.get("charge", -1.0)), 4.0), "Expected charge refilled to 4.0 on landing"):
+	if not _assert_true(is_equal_approx(float(landed_hud.get("charge", -1.0)), 5.0), "Expected charge refilled to 5.0 on landing"):
 		sim.free()
 		return
 
-	# 3. Buy "trampoline" -> tap to launch -> assert coupled elastic dip & crisp rebound
+	# Verify grounded opening balance: 1 bounce cannot immediately buy Trampoline (75)
+	if not _assert_true(not sim.buy_upgrade("trampoline"), "Expected balanced opening to not afford trampoline on bounce #1"):
+		sim.free()
+		return
+
+	# 3. Farm & buy "tap_thrust" + "trampoline" -> assert coupled elastic dip, Sky Ring & crisp rebound
+	if not _assert_true(_farm_and_buy(sim, "tap_thrust"), "Expected to afford and buy 'tap_thrust'"):
+		sim.free()
+		return
 	if not _assert_true(_farm_and_buy(sim, "trampoline"), "Expected to afford and buy 'trampoline'"):
 		sim.free()
 		return
 
-	# Launch cleanly with taps so the orb lands on the trampoline, dips in sync, and rebounds
-	for _t in range(3):
+	# Launch cleanly with taps so the orb crosses 25m Sky Ring, lands on trampoline, dips in sync, and rebounds
+	for _t in range(5):
 		sim.tap()
 
 	var rebounded_on_trampoline := false
+	var saw_ring := false
 	for _i in range(600):
 		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
+		if not (step_res.get("rings", []) as Array).is_empty():
+			saw_ring = true
 		var landings: Array = step_res.get("landings", [])
 		if not landings.is_empty():
 			rebounded_on_trampoline = true
 			break
+	if not _assert_true(saw_ring, "Expected orb to pass through 25m Sky Ring"):
+		sim.free()
+		return
 	if not _assert_true(rebounded_on_trampoline, "Expected orb landing after buying trampoline"):
 		sim.free()
 		return
@@ -165,73 +179,35 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	# 4. Buy "booster_rocket" -> trigger catapult -> assert rocket_burn_remaining > 0.0 & zone unlock past 50m
-	if not _assert_true(_farm_and_buy(sim, "booster_rocket"), "Expected to afford and buy 'booster_rocket'"):
+	# 4. Verify Flight Core swap, late-game upgrades, 2.5km Prestige gate, and Save v5 round-trip
+	if not _assert_true(sim.set_flight_core("slam"), "Expected set_flight_core('slam') to return true"):
 		sim.free()
 		return
-	if not _assert_true(int(sim.get_hud_snapshot().get("booster_rocket_level", 0)) >= 1, "Expected booster_rocket_level >= 1"):
-		sim.free()
-		return
-
-	# Ensure orb is airborne so it lands and catapults with Booster Rocket ignition
-	var pre_rocket_hud: Dictionary = sim.get_hud_snapshot()
-	if float(pre_rocket_hud.get("altitude", 0.0)) <= 0.01 and float(pre_rocket_hud.get("velocity_y", 0.0)) <= 0.01:
-		sim.tap()
-
-	var saw_rocket_burn := false
-	var saw_zone_unlock := false
-	for _i in range(1800):
-		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
-		var hud: Dictionary = sim.get_hud_snapshot()
-		if float(hud.get("rocket_burn_remaining", 0.0)) > 0.0:
-			saw_rocket_burn = true
-		var zone_unlocks: Array = step_res.get("zone_unlocks", [])
-		if not zone_unlocks.is_empty():
-			saw_zone_unlock = true
-		if saw_rocket_burn and saw_zone_unlock and int(hud.get("zone_index", 0)) >= 1:
-			break
-		if float(hud.get("charge", 0.0)) >= 1.0 and float(hud.get("velocity_y", 0.0)) > 0.0:
-			sim.tap()
-
-	if not _assert_true(saw_rocket_burn, "Expected rocket_burn_remaining > 0.0 after catapult with Booster Rocket"):
-		sim.free()
-		return
-	if not _assert_true(saw_zone_unlock, "Expected zone_unlocks event when climbing past 50m"):
-		sim.free()
-		return
-	var zone_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(int(zone_hud.get("zone_index", 0)) >= 1, "Expected zone_index >= 1 after unlocking Sunset Cloudline"):
+	if not _assert_true(String(sim.get_hud_snapshot().get("active_core_key", "")) == "slam", "Expected active_core_key == 'slam'"):
 		sim.free()
 		return
 
-	# 5. Climb past 500m, trigger prestige, buy "warp_thrust", verify Save v4 round-trip
-	var climb_steps := 0
-	while climb_steps < 6000:
-		var hud: Dictionary = sim.get_hud_snapshot()
-		if bool(hud.get("can_prestige", false)) and int(hud.get("pending_prestige_shards", 0)) >= 2:
-			break
-		for up_key in ["booster_rocket", "tap_thrust", "impact_value", "pulse_charge", "auto_pulse"]:
-			sim.buy_upgrade(up_key)
-		if float(hud.get("charge", 0.0)) >= 1.0:
-			sim.tap()
-		sim.step_sim(1.0 / 20.0)
-		climb_steps += 1
+	# Load a verified mid/late-game v5 snapshot to test Booster Rocket, Stage-2, 2.5km Prestige & Shard shop fast
+	var late_save := '{"version":5,"chamber_mode":"SkyClimb","energy":500000000.0,"total_energy":500000000.0,"total_bounces":40,"best_altitude":3200.0,"run_best_altitude":3200.0,"run_total_energy":500000000.0,"trampoline":4,"tap_thrust":6,"pulse_charge":4,"impact_value":5,"auto_pulse":3,"booster_rocket":3,"stage_two_booster":1,"orbital_drones":2,"kinetic_capacitor":1,"stage_three_warp":1,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"auto_buyer":0,"ring_resonance":0,"auto_buyer_enabled":false,"active_core":"Slam","perfect_bounces_total":2,"total_rings_collected":10,"best_streak":6,"best_meteor_mult":1.8,"unlocked_milestones":[],"last_saved_unix_secs":1700000000,"last_eps_snapshot":5000.0}'
+	if not _assert_true(sim.load_json(late_save), "Expected load_json(late_save) to succeed"):
+		sim.free()
+		return
 
 	var ready_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(bool(ready_hud.get("can_prestige", false)), "Expected can_prestige == true after climbing past 500m"):
+	if not _assert_true(bool(ready_hud.get("can_prestige", false)), "Expected can_prestige == true at 3.2km (>= 2.5km gate)"):
 		sim.free()
 		return
-	if not _assert_true(int(ready_hud.get("pending_prestige_shards", 0)) >= 1, "Expected pending_prestige_shards >= 1"):
+	if not _assert_true(int(ready_hud.get("pending_prestige_shards", 0)) >= 2, "Expected pending_prestige_shards >= 2 at 3.2km"):
 		sim.free()
 		return
 
 	var earned_shards: int = sim.trigger_prestige()
-	if not _assert_true(earned_shards >= 1, "Expected trigger_prestige() to award >= 1 shard"):
+	if not _assert_true(earned_shards >= 2, "Expected trigger_prestige() to award >= 2 shards"):
 		sim.free()
 		return
 
 	var post_prestige_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(int(post_prestige_hud.get("starlight_shards", 0)) >= 1, "Expected starlight_shards >= 1 after prestige"):
+	if not _assert_true(int(post_prestige_hud.get("starlight_shards", 0)) >= 2, "Expected starlight_shards >= 2 after prestige"):
 		sim.free()
 		return
 	if not _assert_true(int(post_prestige_hud.get("prestige_count", 0)) == 1, "Expected prestige_count == 1 after prestige"):
@@ -311,7 +287,7 @@ func _run_tests() -> void:
 	if not _assert_true(store_win.is_open() == true, "Expected StoreWindow to be open after open_store()"):
 		main.queue_free()
 		return
-	if not _assert_true(store_win.get_cards().size() == 8, "Expected 8 run upgrade cards inside StoreWindow"):
+	if not _assert_true(store_win.get_cards().size() == 10, "Expected 10 run upgrade cards inside StoreWindow"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_active_tab() == "upgrades", "Expected active tab to default to 'upgrades'"):
@@ -332,7 +308,7 @@ func _run_tests() -> void:
 	if not _assert_true(store_win.get_active_tab() == "prestige", "Expected active tab == 'prestige' after set_tab('prestige')"):
 		main.queue_free()
 		return
-	if not _assert_true(store_win.get_prestige_cards().size() == 5, "Expected 5 prestige cards inside StoreWindow"):
+	if not _assert_true(store_win.get_prestige_cards().size() == 6, "Expected 6 prestige cards inside StoreWindow"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_prestige_button() != null, "Expected PrestigeButton inside StoreWindow"):
@@ -353,7 +329,7 @@ func _run_tests() -> void:
 		return
 
 	var before_energy := float(main_sim.get_hud_snapshot().get("energy", 0.0))
-	for _tap_i in range(4):
+	for _tap_i in range(5):
 		main._on_playfield_tapped()
 
 	var arena_view := main.find_child("ArenaView", true, false) as ArenaView

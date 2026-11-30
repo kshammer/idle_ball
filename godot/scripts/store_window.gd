@@ -4,6 +4,7 @@ extends Control
 signal upgrade_selected(key: String, bulk_mode: int)
 signal bulk_mode_changed(bulk_mode: int)
 signal auto_buyer_toggled(enabled: bool)
+signal flight_core_selected(core_key: String)
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
 signal closed()
@@ -14,6 +15,7 @@ var _prestige_highlight: bool = false
 var _bulk_mode: int = 1 # 1 = x1, 10 = x10, 0 = MAX
 var _auto_buyer_owned: bool = false
 var _auto_buyer_enabled: bool = false
+var _active_core_key: String = "pulse"
 
 var _backdrop: ColorRect
 var _modal_panel: PanelContainer
@@ -34,9 +36,14 @@ var _bulk_btn_1: Button
 var _bulk_btn_10: Button
 var _bulk_btn_max: Button
 var _auto_buyer_button: Button
+var _core_btn_pulse: Button
+var _core_btn_harvester: Button
+var _core_btn_slam: Button
+var _core_summary_label: Label
 var _pill_active_style: StyleBoxFlat
 var _pill_inactive_style: StyleBoxFlat
 var _pill_auto_on_style: StyleBoxFlat
+var _pill_core_active_style: StyleBoxFlat
 var _upgrades_pane: ScrollContainer
 var _card_list: VBoxContainer
 var _cards: Array[UpgradeCard] = []
@@ -208,9 +215,10 @@ func _ensure_ui() -> void:
 	_upgrades_section.add_theme_constant_override("separation", 12)
 	root_vbox.add_child(_upgrades_section)
 
-	_pill_active_style = _make_box_style(Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92), 12, 16, 6)
-	_pill_inactive_style = _make_box_style(Color(0.09, 0.04, 0.19, 0.80), Color(0.50, 0.32, 0.68, 0.44), 12, 16, 6)
-	_pill_auto_on_style = _make_box_style(Color(0.24, 0.12, 0.32, 0.95), Color(0.96, 0.78, 0.50, 0.92), 12, 16, 6)
+	_pill_active_style = _make_box_style(Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92), 12, 14, 6)
+	_pill_inactive_style = _make_box_style(Color(0.09, 0.04, 0.19, 0.80), Color(0.50, 0.32, 0.68, 0.44), 12, 14, 6)
+	_pill_auto_on_style = _make_box_style(Color(0.24, 0.12, 0.32, 0.95), Color(0.96, 0.78, 0.50, 0.92), 12, 14, 6)
+	_pill_core_active_style = _make_box_style(Color(0.22, 0.10, 0.34, 0.96), Color(0.90, 0.52, 0.82, 0.92), 12, 14, 6)
 
 	var bulk_row := HBoxContainer.new()
 	bulk_row.name = "BulkBuyBar"
@@ -245,6 +253,46 @@ func _ensure_ui() -> void:
 	_auto_buyer_button.pressed.connect(_on_auto_buyer_pressed)
 	bulk_row.add_child(_auto_buyer_button)
 
+	# Swappable Flight Core specialization row (Pulse / Harvester / Slam)
+	var core_box := VBoxContainer.new()
+	core_box.name = "FlightCoreBar"
+	core_box.add_theme_constant_override("separation", 4)
+	_upgrades_section.add_child(core_box)
+
+	var core_row := HBoxContainer.new()
+	core_row.add_theme_constant_override("separation", 8)
+	core_box.add_child(core_row)
+
+	var core_lbl := Label.new()
+	core_lbl.text = "CORE:"
+	core_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	core_lbl.add_theme_font_size_override("font_size", 16)
+	core_lbl.add_theme_color_override("font_color", Color(0.86, 0.74, 0.94, 0.88))
+	core_row.add_child(core_lbl)
+
+	_core_btn_pulse = _make_small_pill("CorePulseButton", "PULSE")
+	_core_btn_pulse.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_core_btn_pulse.pressed.connect(func() -> void: _on_core_selected("pulse"))
+	core_row.add_child(_core_btn_pulse)
+
+	_core_btn_harvester = _make_small_pill("CoreHarvesterButton", "HARVESTER")
+	_core_btn_harvester.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_core_btn_harvester.pressed.connect(func() -> void: _on_core_selected("harvester"))
+	core_row.add_child(_core_btn_harvester)
+
+	_core_btn_slam = _make_small_pill("CoreSlamButton", "SLAM")
+	_core_btn_slam.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_core_btn_slam.pressed.connect(func() -> void: _on_core_selected("slam"))
+	core_row.add_child(_core_btn_slam)
+
+	_core_summary_label = Label.new()
+	_core_summary_label.name = "CoreSummaryLabel"
+	_core_summary_label.text = "+1 Charge • +25% Perfect Energy"
+	_core_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_core_summary_label.add_theme_font_size_override("font_size", 15)
+	_core_summary_label.add_theme_color_override("font_color", Color(0.56, 0.88, 0.94, 0.90))
+	core_box.add_child(_core_summary_label)
+
 	_upgrades_pane = ScrollContainer.new()
 	_upgrades_pane.name = "UpgradeScroll"
 	_upgrades_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -258,7 +306,7 @@ func _ensure_ui() -> void:
 	_card_list.add_theme_constant_override("separation", 14)
 	_upgrades_pane.add_child(_card_list)
 
-	_sync_card_count(8)
+	_sync_card_count(10)
 
 	# PRESTIGE pane: Horizon Shift Card + Permanent Starlight UpgradeCards
 	_prestige_pane = ScrollContainer.new()
@@ -276,7 +324,7 @@ func _ensure_ui() -> void:
 	_prestige_pane.add_child(_prestige_vbox)
 
 	_prestige_vbox.add_child(_build_horizon_shift_card())
-	_sync_prestige_card_count(5)
+	_sync_prestige_card_count(6)
 
 	# MILESTONES pane: Permanent bonus summary + 10 achievement cards
 	_milestones_pane = ScrollContainer.new()
@@ -598,6 +646,36 @@ func _refresh_bulk_styles() -> void:
 			Color(0.99, 0.90, 0.64, 1.0) if _auto_buyer_enabled else Color(0.76, 0.70, 0.88, 0.84)
 		)
 
+	_refresh_core_styles()
+
+
+func _refresh_core_styles() -> void:
+	if not _ui_built:
+		return
+	var cores := [
+		[_core_btn_pulse, "pulse", "+1 Charge • +25% Perfect Energy"],
+		[_core_btn_harvester, "harvester", "+65% Drones • +35% Offline"],
+		[_core_btn_slam, "slam", "+35% Rocket Thrust • +40% Slam"],
+	]
+	for entry in cores:
+		var btn: Button = entry[0]
+		var key: String = entry[1]
+		var summary: String = entry[2]
+		var active := (_active_core_key == key)
+		btn.add_theme_stylebox_override("normal", _pill_core_active_style if active else _pill_inactive_style)
+		btn.add_theme_stylebox_override("hover", _pill_core_active_style)
+		btn.add_theme_stylebox_override("pressed", _pill_core_active_style)
+		btn.add_theme_color_override("font_color", Color(0.98, 0.90, 1.0, 1.0) if active else Color(0.76, 0.70, 0.88, 0.82))
+		if active:
+			_core_summary_label.text = summary
+
+
+func _on_core_selected(core_key: String) -> void:
+	if _active_core_key != core_key:
+		_active_core_key = core_key
+		_refresh_core_styles()
+		flight_core_selected.emit(core_key)
+
 
 func set_tab(tab_name: String) -> void:
 	_ensure_ui()
@@ -669,6 +747,7 @@ func update_store(
 
 	_auto_buyer_owned = bool(hud.get("auto_buyer_owned", false))
 	_auto_buyer_enabled = bool(hud.get("auto_buyer_enabled", false))
+	_active_core_key = String(hud.get("active_core_key", "pulse"))
 	_refresh_bulk_styles()
 
 	_sync_card_count(upgrades.size())
@@ -684,8 +763,8 @@ func update_store(
 	_shards_pill_label.text = "★ %s" % shards_fmt
 
 	var run_peak_fmt := String(hud.get("run_best_altitude_formatted", "0.0m"))
-	var min_alt := float(hud.get("prestige_min_altitude", 500.0))
-	var min_alt_fmt := "%dm" % int(round(min_alt))
+	var min_alt := float(hud.get("prestige_min_altitude", 2500.0))
+	var min_alt_fmt := ("%.1fkm" % (min_alt / 1000.0)) if min_alt >= 1000.0 else ("%dm" % int(round(min_alt)))
 	var pending_fmt := String(hud.get("pending_prestige_shards_formatted", "0"))
 
 	if can_prestige:

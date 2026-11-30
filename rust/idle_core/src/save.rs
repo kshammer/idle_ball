@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::economy::FlightCore;
 use crate::physics::ChamberMode;
 
 /// Current save schema version.
@@ -30,6 +31,10 @@ pub struct SaveData {
     pub stage_two_booster: u32,
     #[serde(default)]
     pub orbital_drones: u32,
+    #[serde(default)]
+    pub kinetic_capacitor: u32,
+    #[serde(default)]
+    pub stage_three_warp: u32,
     pub starlight_shards: u64,
     pub prestige_count: u32,
     pub warp_thrust: u32,
@@ -39,7 +44,11 @@ pub struct SaveData {
     #[serde(default)]
     pub auto_buyer: u32,
     #[serde(default)]
+    pub ring_resonance: u32,
+    #[serde(default)]
     pub auto_buyer_enabled: bool,
+    #[serde(default)]
+    pub active_core: FlightCore,
     #[serde(default)]
     pub perfect_bounces_total: u64,
     #[serde(default)]

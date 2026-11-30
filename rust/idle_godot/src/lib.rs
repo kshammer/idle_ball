@@ -1,8 +1,9 @@
 use godot::prelude::*;
 use idle_core::{
-    BulkMode, ChamberMode, LandingEvent, MilestoneUnlockEvent, MilestoneView, PeakEvent,
-    PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, RingCollectEvent, Simulation, SkyRingView,
-    UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number, format_rate,
+    BulkMode, ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView,
+    PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, RingCollectEvent, Simulation,
+    SkyRingView, UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number,
+    format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -65,6 +66,7 @@ impl IdleSim {
             "auto_bought" => &auto_bought,
             "rocket_ignited" => output.rocket_ignited,
             "stage_two_ignited" => output.stage_two_ignited,
+            "stage_three_ignited" => output.stage_three_ignited,
         }
     }
 
@@ -97,6 +99,33 @@ impl IdleSim {
     #[func]
     pub fn set_auto_buyer_enabled(&mut self, enabled: bool) {
         self.sim.set_auto_buyer_enabled(enabled);
+    }
+
+    /// Swaps the active Flight Core (`pulse`, `harvester`, or `slam`).
+    #[func]
+    pub fn set_flight_core(&mut self, key: GString) -> bool {
+        let Some(core) = FlightCore::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.set_active_core(core);
+        true
+    }
+
+    /// Returns all 3 swappable Flight Cores with active status and bonus summary.
+    #[func]
+    pub fn get_flight_cores(&self) -> Array<VarDictionary> {
+        let active = self.sim.active_core();
+        FlightCore::ALL
+            .iter()
+            .map(|&core| {
+                vdict! {
+                    "key" => core.as_key(),
+                    "name" => core.name(),
+                    "summary" => core.summary(),
+                    "active" => core == active,
+                }
+            })
+            .collect()
     }
 
     /// Returns a dictionary containing HUD metrics, orb state, zone progress, streak, and formatted labels.
@@ -153,11 +182,16 @@ impl IdleSim {
             "rocket_burn_remaining" => f64::from(orb.rocket_burn_remaining),
             "rocket_burn_duration" => f64::from(orb.rocket_burn_duration),
             "stage_two_active" => orb.stage_two_active,
+            "stage_three_active" => orb.stage_three_active,
             "meteor_intensity" => f64::from(orb.meteor_intensity),
             "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
             "booster_rocket_level" => i64::from(self.sim.booster_rocket_level()),
             "orbital_drones_level" => i64::from(self.sim.orbital_drones_level()),
             "stage_two_level" => i64::from(self.sim.stage_two_level()),
+            "kinetic_capacitor_level" => i64::from(self.sim.kinetic_capacitor_level()),
+            "stage_three_level" => i64::from(self.sim.stage_three_level()),
+            "active_core_key" => self.sim.active_core().as_key(),
+            "active_core_name" => self.sim.active_core().name(),
             "bounce_streak" => i64::from(self.sim.bounce_streak()),
             "combo_multiplier" => self.sim.combo_multiplier(),
             "milestone_multiplier" => self.sim.milestone_energy_multiplier(),
@@ -320,6 +354,7 @@ fn landing_to_dict(landing: &LandingEvent) -> VarDictionary {
         "used_trampoline" => landing.used_trampoline,
         "impact_speed" => landing.impact_speed,
         "meteor_multiplier" => landing.meteor_multiplier,
+        "capacitor_boost_pct" => i64::from(landing.capacitor_boost_pct),
     }
 }
 
@@ -338,6 +373,7 @@ fn ring_event_to_dict(ring: &RingCollectEvent) -> VarDictionary {
         "energy_gained" => ring.energy_gained,
         "energy_label" => format_gain_label(ring.energy_gained).as_str(),
         "charge_refilled" => ring.charge_refilled,
+        "is_prism" => ring.is_prism,
     }
 }
 
@@ -346,6 +382,7 @@ fn sky_ring_to_dict(ring: &SkyRingView) -> VarDictionary {
         "index" => ring.index as i64,
         "altitude" => ring.altitude,
         "collected" => ring.collected,
+        "is_prism" => ring.is_prism,
     }
 }
 

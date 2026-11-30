@@ -37,6 +37,7 @@ var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
 var _zone_mood: float = 0.0
 var _zone_level_smooth: float = 0.0
+var _biome_progress_smooth: float = 0.0
 
 
 func _ready() -> void:
@@ -157,6 +158,7 @@ func _build_ui() -> void:
 	_store_window.upgrade_selected.connect(_on_upgrade_requested)
 	_store_window.bulk_mode_changed.connect(_on_bulk_mode_changed)
 	_store_window.auto_buyer_toggled.connect(_on_auto_buyer_toggled)
+	_store_window.flight_core_selected.connect(_on_flight_core_selected)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
 	add_child(_store_window)
@@ -614,7 +616,9 @@ func _process(delta: float) -> void:
 		for ring in rings:
 			_audio.play_ring_collect(int(ring.get("ring_index", 0)))
 
-	if bool(step_result.get("stage_two_ignited", false)):
+	if bool(step_result.get("stage_three_ignited", false)):
+		_audio.play_prestige_chord()
+	elif bool(step_result.get("stage_two_ignited", false)):
 		_audio.play_rocket_ignite(true)
 	elif bool(step_result.get("rocket_ignited", false)):
 		_audio.play_rocket_ignite(false)
@@ -657,22 +661,29 @@ func _process(delta: float) -> void:
 func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	if _backdrop_mat == null:
 		return
-	# Eye-comfort backdrop: horizon, sun, perspective grid, and zone landmarks stay stationary
-	# (ground_screens = 0.0, parallax_scroll = 0.0 -> zero vertical bobbing or motion sickness),
-	# while sky color & atmospheric zone landmarks transition smoothly with altitude and zone.
+	# Ultra-slow shifting biome backdrop: completely stationary below 60m, then glides
+	# glacially through Cloudline -> Orbital Planet Arc -> Lunar Crescent -> Deep Nebula & Ringed Giant.
 	var live_alt := maxf(float(hud.get("altitude", 0.0)), 0.0)
 	var alt_mood := clampf(log(1.0 + live_alt / 25.0) / log(1.0 + 1000000.0 / 25.0), 0.0, 1.0)
 	var zone_idx := float(int(hud.get("zone_index", 0)))
 	var zone_floor := clampf(zone_idx / 8.0, 0.0, 1.0) * 0.35
 	var target_mood := clampf(maxf(alt_mood, zone_floor), 0.0, 1.0)
+
+	# Starts moving VERY slowly only after 60m, heavily damped (exp(-0.75 * dt)) to prevent headaches!
+	var biome_alt := maxf(live_alt - 60.0, 0.0)
+	var target_biome := clampf(log(1.0 + biome_alt / 140.0) / log(1.0 + 10000000.0 / 140.0), 0.0, 1.0)
+
 	if dt <= 0.0:
 		_zone_mood = target_mood
 		_zone_level_smooth = zone_idx
+		_biome_progress_smooth = target_biome
 	else:
-		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-2.2 * dt))
-		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, 1.0 - exp(-1.4 * dt))
+		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-1.6 * dt))
+		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, 1.0 - exp(-1.2 * dt))
+		_biome_progress_smooth = lerpf(_biome_progress_smooth, target_biome, 1.0 - exp(-0.75 * dt))
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
 	_backdrop_mat.set_shader_parameter("zone_level", _zone_level_smooth)
+	_backdrop_mat.set_shader_parameter("biome_progress", _biome_progress_smooth)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
 	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
 
@@ -771,6 +782,17 @@ func _on_auto_buyer_toggled(enabled: bool) -> void:
 		return
 	_sim.set_auto_buyer_enabled(enabled)
 	_save_game()
+
+
+func _on_flight_core_selected(core_key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.set_flight_core(core_key):
+		_audio.play_tap()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
 
 
 func _on_prestige_requested() -> void:

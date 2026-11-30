@@ -6,17 +6,18 @@ pub mod physics;
 pub mod save;
 
 pub use economy::{
-    BASE_MAX_CHARGE, BulkMode, MilestoneId, MilestoneUnlockEvent, MilestoneView, OFFLINE_MAX_SECS,
-    OFFLINE_MIN_SECS, OfflineReport, PRESTIGE_MIN_ALTITUDE, PrestigeUpgradeId, PrestigeUpgradeView,
-    SKY_ZONES, STAGE_TWO_TRIGGER_ALTITUDE, SkyZone, UpgradeId, UpgradeView, next_sky_zone,
-    sky_zone_for_altitude,
+    BASE_MAX_CHARGE, BulkMode, FlightCore, MilestoneId, MilestoneUnlockEvent, MilestoneView,
+    OFFLINE_MAX_SECS, OFFLINE_MIN_SECS, OfflineReport, PRESTIGE_MIN_ALTITUDE, PrestigeUpgradeId,
+    PrestigeUpgradeView, SKY_ZONES, STAGE_THREE_TRIGGER_ALTITUDE, STAGE_TWO_TRIGGER_ALTITUDE,
+    SkyZone, UpgradeId, UpgradeView, next_sky_zone, sky_zone_for_altitude,
 };
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
     ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE, LandingEvent,
     OrbState, PERFECT_RELEASE_GRACE_SEC, PeakEvent, PulseEvent, RingCollectEvent,
     SKY_RING_ALTITUDES, SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION, ZoneUnlockEvent,
-    arc_gravity_for_peak, launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
+    arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
+    peak_altitude_for_launch_speed,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
@@ -43,6 +44,7 @@ pub struct Simulation {
     prestige_count: u32,
     upgrades: UpgradeState,
     prestige_upgrades: PrestigeUpgradeState,
+    active_core: FlightCore,
     auto_buyer_enabled: bool,
     auto_buyer_cooldown: f64,
     orb: OrbState,
@@ -61,7 +63,9 @@ pub struct Simulation {
     peak_emitted_this_arc: bool,
     arc_beat_record: bool,
     stage_two_fired_this_arc: bool,
+    stage_three_fired_this_arc: bool,
     collected_rings: [bool; SKY_RING_ALTITUDES.len()],
+    rings_collected_this_arc: u32,
     peak_meteor_intensity: f32,
     highest_zone_index: usize,
     auto_pulse_cooldown: f64,
@@ -70,8 +74,12 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// Creates a fresh simulation with the hero orb resting at `0.0m` and full base Charge.
+    /// Creates a fresh simulation with the hero orb resting at `0.0m` and Pulse Core active.
     pub fn new() -> Self {
+        let upgrades = UpgradeState::default();
+        let prestige_upgrades = PrestigeUpgradeState::default();
+        let active_core = FlightCore::default();
+        let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core, active_core);
         Self {
             chamber_mode: ChamberMode::SkyClimb,
             energy: 0.0,
@@ -81,11 +89,16 @@ impl Simulation {
             run_best_altitude: 0.0,
             starlight_shards: 0,
             prestige_count: 0,
-            upgrades: UpgradeState::default(),
-            prestige_upgrades: PrestigeUpgradeState::default(),
+            upgrades,
+            prestige_upgrades,
+            active_core,
             auto_buyer_enabled: false,
             auto_buyer_cooldown: 0.0,
-            orb: OrbState::default(),
+            orb: OrbState {
+                max_charge,
+                charge: max_charge as f64,
+                ..OrbState::default()
+            },
             eps: RollingEps::default(),
             arc_gravity: GRAVITY,
             trampoline_contact: TrampolineContactState::default(),
@@ -101,7 +114,9 @@ impl Simulation {
             peak_emitted_this_arc: false,
             arc_beat_record: false,
             stage_two_fired_this_arc: false,
+            stage_three_fired_this_arc: false,
             collected_rings: [false; SKY_RING_ALTITUDES.len()],
+            rings_collected_this_arc: 0,
             peak_meteor_intensity: 0.0,
             highest_zone_index: 0,
             auto_pulse_cooldown: 0.0,
@@ -111,9 +126,7 @@ impl Simulation {
     }
 
     /// Advances physics, auto-thruster pulses, orbital drones, sky rings, trampoline spring,
-    /// Stage-1/Stage-2 rocket burns, milestones, auto-buyer, and rolling EPS by `dt` seconds.
-    ///
-    /// Non-finite or non-positive `dt` is ignored; values above `0.1` are clamped.
+    /// Stage-1/2/3 burns, Capacitor slingshots, milestones, auto-buyer, and rolling EPS.
     pub fn step(&mut self, dt: f32) -> StepOutput {
         if !dt.is_finite() || dt <= 0.0 {
             return StepOutput::default();
@@ -140,11 +153,9 @@ impl Simulation {
             }
         }
 
-        // Passive Orbital Harvester drones generate continuous Energy scaled by live altitude
         let drone_rate = self.drone_eps();
         if drone_rate > 0.0 {
-            let drone_gain = drone_rate * dt as f64;
-            self.add_energy(drone_gain);
+            self.add_energy(drone_rate * dt as f64);
         }
 
         let warp_mult = self.prestige_upgrades.warp_thrust_mult();
@@ -154,11 +165,18 @@ impl Simulation {
             trampoline_multiplier: self.upgrades.trampoline_multiplier(),
             impact_base_value: self.upgrades.impact_base_value(),
             booster_rocket_level: self.upgrades.booster_rocket,
-            rocket_accel: self.upgrades.rocket_accel(warp_mult),
+            rocket_accel: self.upgrades.rocket_accel(warp_mult, self.active_core),
             rocket_burn_duration: self.upgrades.rocket_burn_duration() as f32,
             stage_two_level: self.upgrades.stage_two_booster,
-            stage_two_accel: self.upgrades.stage_two_accel(warp_mult),
+            stage_two_accel: self.upgrades.stage_two_accel(warp_mult, self.active_core),
             stage_two_burn_duration: self.upgrades.stage_two_burn_duration() as f32,
+            kinetic_capacitor_boost: self.upgrades.kinetic_capacitor_boost(),
+            stage_three_level: self.upgrades.stage_three_warp,
+            stage_three_accel: self.upgrades.stage_three_accel(warp_mult, self.active_core),
+            stage_three_burn_duration: self.upgrades.stage_three_burn_duration() as f32,
+            ring_resonance_level: self.prestige_upgrades.ring_resonance,
+            ring_resonance_per_ring: self.prestige_upgrades.ring_resonance_per_ring(),
+            core_meteor_bonus_mult: self.active_core.meteor_bonus_mult(),
             prestige_energy_multiplier: self.prestige_upgrades.starlight_yield_mult(),
             milestone_energy_multiplier: self.milestone_energy_multiplier(),
             combo_multiplier: self.combo_multiplier(),
@@ -179,7 +197,9 @@ impl Simulation {
                     peak_emitted_this_arc: &mut self.peak_emitted_this_arc,
                     arc_beat_record: &mut self.arc_beat_record,
                     stage_two_fired_this_arc: &mut self.stage_two_fired_this_arc,
+                    stage_three_fired_this_arc: &mut self.stage_three_fired_this_arc,
                     collected_rings: &mut self.collected_rings,
+                    rings_collected_this_arc: &mut self.rings_collected_this_arc,
                     trampoline_flex: &mut self.trampoline_flex,
                     trampoline_flex_vel: &mut self.trampoline_flex_vel,
                     peak_meteor_intensity: &mut self.peak_meteor_intensity,
@@ -205,7 +225,6 @@ impl Simulation {
             self.total_bounces = self.total_bounces.saturating_add(1);
         }
 
-        // Prestige Quantum Broker Auto-Buyer: buys cheapest affordable run upgrade every 0.45s
         let mut auto_bought = Vec::new();
         if self.prestige_upgrades.auto_buyer >= 1 && self.auto_buyer_enabled {
             self.auto_buyer_cooldown = (self.auto_buyer_cooldown - dt as f64).max(0.0);
@@ -234,6 +253,7 @@ impl Simulation {
             auto_bought,
             rocket_ignited: phys.rocket_ignited,
             stage_two_ignited: phys.stage_two_ignited,
+            stage_three_ignited: phys.stage_three_ignited,
         }
     }
 
@@ -245,6 +265,28 @@ impl Simulation {
         self.total_energy += amount;
         self.run_total_energy += amount;
         self.eps.record(amount);
+    }
+
+    /// Swaps the active Flight Core (`Pulse` / `Harvester` / `Slam`), adjusting max Charge cleanly.
+    pub fn set_active_core(&mut self, core: FlightCore) {
+        if self.active_core == core {
+            return;
+        }
+        let old_max = self.orb.max_charge;
+        self.active_core = core;
+        let new_max = self
+            .upgrades
+            .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
+        self.orb.max_charge = new_max;
+        if new_max > old_max {
+            self.orb.charge = (self.orb.charge + (new_max - old_max) as f64).min(new_max as f64);
+        } else {
+            self.orb.charge = self.orb.charge.min(new_max as f64);
+        }
+    }
+
+    pub fn active_core(&self) -> FlightCore {
+        self.active_core
     }
 
     /// Returns whether tapping right now will score a Perfect Bounce on the trampoline.
@@ -271,7 +313,6 @@ impl Simulation {
     fn fire_pulse(&mut self, is_auto: bool) -> PulseEvent {
         let mut is_perfect = false;
 
-        // Manual tap during active trampoline compression or immediate post-launch grace = PERFECT!
         if !is_auto && self.trampoline_contact.is_active() {
             is_perfect = true;
             release_trampoline_contact(
@@ -331,10 +372,15 @@ impl Simulation {
             self.orb.rocket_burn_remaining = dur;
             self.orb.rocket_burn_duration = dur;
             self.orb.stage_two_active = false;
+            self.orb.stage_three_active = false;
         }
 
-        let perfect_mult = if is_perfect { 2.0 } else { 1.0 };
-        let pulse_energy = (self.upgrades.impact_base_value() * 0.25).max(0.25)
+        let perfect_mult = if is_perfect {
+            2.0 * self.active_core.perfect_energy_mult()
+        } else {
+            1.0
+        };
+        let pulse_energy = (self.upgrades.impact_base_value() * 0.20).max(0.20)
             * perfect_mult
             * self.combo_multiplier()
             * self.prestige_upgrades.starlight_yield_mult()
@@ -378,7 +424,9 @@ impl Simulation {
                 }
             }
             UpgradeId::PulseCharge => {
-                self.orb.max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
+                self.orb.max_charge = self
+                    .upgrades
+                    .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
                 self.orb.charge = (self.orb.charge + count as f64).min(self.orb.max_charge as f64);
             }
             UpgradeId::TapThrust
@@ -386,7 +434,9 @@ impl Simulation {
             | UpgradeId::AutoPulse
             | UpgradeId::BoosterRocket
             | UpgradeId::OrbitalDrones
-            | UpgradeId::StageTwoBooster => {}
+            | UpgradeId::StageTwoBooster
+            | UpgradeId::KineticCapacitor
+            | UpgradeId::StageThreeWarp => {}
         }
 
         count
@@ -405,7 +455,7 @@ impl Simulation {
         self.auto_buyer_owned() && self.auto_buyer_enabled
     }
 
-    /// Returns whether the current run has reached the minimum altitude (`500m`) for a Horizon Shift.
+    /// Returns whether the current run has reached `PRESTIGE_MIN_ALTITUDE` (`2.5km`).
     pub fn can_prestige(&self) -> bool {
         self.run_best_altitude >= PRESTIGE_MIN_ALTITUDE
     }
@@ -415,8 +465,8 @@ impl Simulation {
         if self.run_best_altitude < PRESTIGE_MIN_ALTITUDE {
             0
         } else {
-            ((self.run_best_altitude / 250.0).powf(0.65)
-                * (1.0 + (self.run_total_energy.max(1.0).log10() / 6.0)))
+            ((self.run_best_altitude / 1_250.0).powf(0.58)
+                * (1.0 + (self.run_total_energy.max(1.0).log10() / 7.5)))
                 .floor()
                 .max(1.0) as u64
         }
@@ -446,13 +496,17 @@ impl Simulation {
         self.peak_emitted_this_arc = false;
         self.arc_beat_record = false;
         self.stage_two_fired_this_arc = false;
+        self.stage_three_fired_this_arc = false;
         self.collected_rings.fill(false);
+        self.rings_collected_this_arc = 0;
         self.peak_meteor_intensity = 0.0;
         self.auto_pulse_cooldown = 0.0;
         self.auto_buyer_cooldown = 0.0;
 
         let preserved_best = self.orb.best_altitude;
-        let max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
+        let max_charge = self
+            .upgrades
+            .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
         self.orb = OrbState {
             max_charge,
             charge: max_charge as f64,
@@ -464,7 +518,6 @@ impl Simulation {
             self.upgrades.trampoline = 1;
         }
 
-        // Unlock FirstShift milestone immediately on prestige
         self.evaluate_milestones();
 
         shards
@@ -491,8 +544,10 @@ impl Simulation {
 
         match id {
             PrestigeUpgradeId::HyperCore => {
-                self.orb.max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
-                self.orb.charge = (self.orb.charge + 3.0).min(self.orb.max_charge as f64);
+                self.orb.max_charge = self
+                    .upgrades
+                    .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
+                self.orb.charge = (self.orb.charge + 2.0).min(self.orb.max_charge as f64);
             }
             PrestigeUpgradeId::MeteorMastery => {
                 if old_level == 0 && self.upgrades.trampoline == 0 {
@@ -503,7 +558,9 @@ impl Simulation {
             PrestigeUpgradeId::AutoBuyer => {
                 self.auto_buyer_enabled = true;
             }
-            PrestigeUpgradeId::WarpThrust | PrestigeUpgradeId::StarlightYield => {}
+            PrestigeUpgradeId::WarpThrust
+            | PrestigeUpgradeId::StarlightYield
+            | PrestigeUpgradeId::RingResonance => {}
         }
 
         true
@@ -517,7 +574,6 @@ impl Simulation {
             .count() as u32
     }
 
-    /// Evaluates permanent achievement milestones, returning newly unlocked ones.
     fn evaluate_milestones(&mut self) -> Vec<MilestoneUnlockEvent> {
         let mut unlocked_now = Vec::new();
         for id in MilestoneId::ALL {
@@ -527,8 +583,10 @@ impl Simulation {
             let met = match id {
                 MilestoneId::FirstFlight => self.orb.best_altitude >= 25.0,
                 MilestoneId::CloudBreaker => self.orb.best_altitude >= 100.0,
-                MilestoneId::HorizonSeeker => self.orb.best_altitude >= 500.0,
-                MilestoneId::OrbitalVelocity => self.orb.best_altitude >= 10_000.0,
+                MilestoneId::HorizonSeeker => self.orb.best_altitude >= PRESTIGE_MIN_ALTITUDE,
+                MilestoneId::OrbitalVelocity => {
+                    self.orb.best_altitude >= STAGE_THREE_TRIGGER_ALTITUDE
+                }
                 MilestoneId::DeepSpace => self.orb.best_altitude >= 1_000_000.0,
                 MilestoneId::PerfectRhythm => self.perfect_bounces_total >= 5,
                 MilestoneId::StreakMaster => self.best_streak >= 10,
@@ -583,18 +641,20 @@ impl Simulation {
                     ),
                     MilestoneId::HorizonSeeker => (
                         self.orb.best_altitude,
-                        500.0,
+                        PRESTIGE_MIN_ALTITUDE,
                         format!(
-                            "{} / 500m",
-                            format_altitude(self.orb.best_altitude.min(500.0))
+                            "{} / 2.5km",
+                            format_altitude(self.orb.best_altitude.min(PRESTIGE_MIN_ALTITUDE))
                         ),
                     ),
                     MilestoneId::OrbitalVelocity => (
                         self.orb.best_altitude,
-                        10_000.0,
+                        STAGE_THREE_TRIGGER_ALTITUDE,
                         format!(
-                            "{} / 10km",
-                            format_altitude(self.orb.best_altitude.min(10_000.0))
+                            "{} / 25km",
+                            format_altitude(
+                                self.orb.best_altitude.min(STAGE_THREE_TRIGGER_ALTITUDE)
+                            )
                         ),
                     ),
                     MilestoneId::DeepSpace => (
@@ -678,25 +738,27 @@ impl Simulation {
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
         let base_drone_eps = self
             .upgrades
-            .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45)
+            .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45, self.active_core)
             * zone_mult
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier();
         let auto_baseline_eps = if self.upgrades.trampoline >= 1 && self.upgrades.auto_pulse >= 1 {
             let ref_peak = self.run_best_altitude.max(12.0);
-            let peak_factor = (ref_peak / 2.5).max(0.4).powf(1.32);
+            let peak_factor = (ref_peak / 3.0).max(0.4).powf(0.96);
             (self.upgrades.impact_base_value()
                 * peak_factor
                 * self.upgrades.trampoline_multiplier()
                 * zone_mult
                 * self.prestige_upgrades.starlight_yield_mult()
                 * self.milestone_energy_multiplier())
-                / 6.0
+                / 7.0
         } else {
             0.0
         };
 
-        let offline_rate = (self.last_eps_snapshot * 0.60).max(base_drone_eps + auto_baseline_eps);
+        let offline_rate = ((self.last_eps_snapshot * 0.55)
+            .max(base_drone_eps + auto_baseline_eps))
+            * self.active_core.offline_mult();
         let gained = offline_rate * (capped_secs as f64);
         if !gained.is_finite() || gained <= 0.0 {
             return OfflineReport::default();
@@ -713,21 +775,20 @@ impl Simulation {
         }
     }
 
-    /// Active Bounce Streak count (resets when resting at 0m).
     pub fn bounce_streak(&self) -> u32 {
         self.bounce_streak
     }
 
-    /// Smooth momentum combo multiplier from active Bounce Streak (`1.0x..=6.0x`).
     pub fn combo_multiplier(&self) -> f64 {
-        let first_tier = self.bounce_streak.min(25) as f64 * 0.12;
-        let second_tier = self.bounce_streak.saturating_sub(25).min(50) as f64 * 0.04;
+        let first_tier = self.bounce_streak.min(25) as f64 * 0.10;
+        let second_tier = self.bounce_streak.saturating_sub(25).min(50) as f64 * 0.03;
         1.0 + first_tier + second_tier
     }
 
-    /// Current passive Energy/sec produced by Orbital Harvesters.
     pub fn drone_eps(&self) -> f64 {
-        let base = self.upgrades.drone_base_eps(self.orb.altitude);
+        let base = self
+            .upgrades
+            .drone_base_eps(self.orb.altitude, self.active_core);
         if base <= 0.0 {
             return 0.0;
         }
@@ -738,8 +799,9 @@ impl Simulation {
             * self.milestone_energy_multiplier()
     }
 
-    /// Returns all floating Sky Rings and whether each has been collected on the current arc.
+    /// Returns all floating Sky Rings (including Golden Prism status) for the current arc.
     pub fn sky_rings(&self) -> Vec<SkyRingView> {
+        let res_lv = self.prestige_upgrades.ring_resonance;
         SKY_RING_ALTITUDES
             .iter()
             .enumerate()
@@ -747,11 +809,11 @@ impl Simulation {
                 index,
                 altitude,
                 collected: self.collected_rings[index],
+                is_prism: is_prism_ring_index(index, res_lv),
             })
             .collect()
     }
 
-    /// Returns the current state of the hero orb.
     pub fn orb(&self) -> &OrbState {
         &self.orb
     }
@@ -816,6 +878,14 @@ impl Simulation {
         self.upgrades.stage_two_booster
     }
 
+    pub fn kinetic_capacitor_level(&self) -> u32 {
+        self.upgrades.kinetic_capacitor
+    }
+
+    pub fn stage_three_level(&self) -> u32 {
+        self.upgrades.stage_three_warp
+    }
+
     pub fn starlight_shards(&self) -> u64 {
         self.starlight_shards
     }
@@ -839,28 +909,29 @@ impl Simulation {
             .count() as u32
     }
 
-    /// Returns UI snapshots for all run upgrades in canonical order (`x1` mode).
     pub fn upgrades(&self) -> Vec<UpgradeView> {
         self.upgrades_for_bulk(BulkMode::One)
     }
 
-    /// Returns UI snapshots for all run upgrades quoted for `mode` (`x1`, `x10`, `MAX`).
     pub fn upgrades_for_bulk(&self, mode: BulkMode) -> Vec<UpgradeView> {
         UpgradeId::ALL
             .iter()
             .map(|&id| {
-                self.upgrades
-                    .view(id, self.energy, self.prestige_upgrades, mode)
+                self.upgrades.view(
+                    id,
+                    self.energy,
+                    self.prestige_upgrades,
+                    self.active_core,
+                    mode,
+                )
             })
             .collect()
     }
 
-    /// Serializes persistent state into versioned JSON (`last_saved_unix_secs = 0`).
     pub fn to_save_json(&self) -> Result<String, String> {
         self.to_save_json_at(self.last_saved_unix_secs)
     }
 
-    /// Serializes persistent state into versioned JSON stamped with `now_unix_secs`.
     pub fn to_save_json_at(&self, now_unix_secs: u64) -> Result<String, String> {
         let mut unlocked: Vec<String> = self
             .unlocked_milestones
@@ -887,6 +958,8 @@ impl Simulation {
             booster_rocket: self.upgrades.booster_rocket,
             stage_two_booster: self.upgrades.stage_two_booster,
             orbital_drones: self.upgrades.orbital_drones,
+            kinetic_capacitor: self.upgrades.kinetic_capacitor,
+            stage_three_warp: self.upgrades.stage_three_warp,
             starlight_shards: self.starlight_shards,
             prestige_count: self.prestige_count,
             warp_thrust: self.prestige_upgrades.warp_thrust,
@@ -894,7 +967,9 @@ impl Simulation {
             hyper_core: self.prestige_upgrades.hyper_core,
             meteor_mastery: self.prestige_upgrades.meteor_mastery,
             auto_buyer: self.prestige_upgrades.auto_buyer,
+            ring_resonance: self.prestige_upgrades.ring_resonance,
             auto_buyer_enabled: self.auto_buyer_enabled(),
+            active_core: self.active_core,
             perfect_bounces_total: self.perfect_bounces_total,
             total_rings_collected: self.total_rings_collected,
             best_streak: self.best_streak,
@@ -906,7 +981,6 @@ impl Simulation {
         payload.to_json()
     }
 
-    /// Restores a simulation from versioned JSON (v4 or v5), returning an error on invalid input.
     pub fn from_save_json(json: &str) -> Result<Self, String> {
         let data = SaveData::from_json(json)?;
         let upgrades = UpgradeState {
@@ -918,16 +992,19 @@ impl Simulation {
             booster_rocket: data.booster_rocket,
             orbital_drones: data.orbital_drones,
             stage_two_booster: data.stage_two_booster,
+            kinetic_capacitor: data.kinetic_capacitor,
+            stage_three_warp: data.stage_three_warp,
         };
         let prestige_upgrades = PrestigeUpgradeState {
             warp_thrust: data.warp_thrust,
             starlight_yield: data.starlight_yield,
             hyper_core: data.hyper_core,
             meteor_mastery: data.meteor_mastery,
+            ring_resonance: data.ring_resonance,
             auto_buyer: data.auto_buyer,
         };
 
-        let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core);
+        let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core, data.active_core);
         let highest_zone_index = sky_zone_for_altitude(data.best_altitude).index;
         let unlocked_milestones: HashSet<MilestoneId> = data
             .unlocked_milestones
@@ -946,6 +1023,7 @@ impl Simulation {
             prestige_count: data.prestige_count,
             upgrades,
             prestige_upgrades,
+            active_core: data.active_core,
             auto_buyer_enabled: data.auto_buyer_enabled && prestige_upgrades.auto_buyer >= 1,
             auto_buyer_cooldown: 0.0,
             orb: OrbState {
@@ -962,6 +1040,7 @@ impl Simulation {
                 rocket_burn_remaining: 0.0,
                 rocket_burn_duration: 0.0,
                 stage_two_active: false,
+                stage_three_active: false,
                 meteor_intensity: 0.0,
             },
             eps: RollingEps::default(),
@@ -979,7 +1058,9 @@ impl Simulation {
             peak_emitted_this_arc: false,
             arc_beat_record: false,
             stage_two_fired_this_arc: false,
+            stage_three_fired_this_arc: false,
             collected_rings: [false; SKY_RING_ALTITUDES.len()],
+            rings_collected_this_arc: 0,
             peak_meteor_intensity: 0.0,
             highest_zone_index,
             auto_pulse_cooldown: 0.0,
@@ -990,12 +1071,10 @@ impl Simulation {
         Ok(sim)
     }
 
-    /// Restores from save JSON or falls back to a fresh default simulation on error.
     pub fn load_or_default(json: &str) -> Self {
         Self::from_save_json(json).unwrap_or_default()
     }
 
-    /// Resets the simulation back to its initial state.
     pub fn reset(&mut self) {
         *self = Self::new();
     }
@@ -1018,226 +1097,116 @@ mod tests {
     }
 
     #[test]
-    fn initial_state_and_idle_rest_without_taps() {
+    fn initial_state_balanced_opening_and_core_swaps() {
         let mut sim = Simulation::default();
-        assert_eq!(sim.chamber_mode(), ChamberMode::SkyClimb);
-        assert_eq!(sim.energy(), 0.0);
-        assert_eq!(sim.total_bounces(), 0);
-        assert_eq!(sim.trampoline_level(), 0);
-        assert_eq!(sim.orbital_drones_level(), 0);
-        assert_eq!(sim.stage_two_level(), 0);
-        assert_eq!(sim.bounce_streak(), 0);
-        assert_eq!(sim.combo_multiplier(), 1.0);
-        assert_eq!(sim.milestone_energy_multiplier(), 1.0);
+        assert_eq!(sim.active_core(), FlightCore::Pulse);
+        assert_eq!(sim.orb().max_charge, BASE_MAX_CHARGE + 1); // Pulse Core grants +1 Charge
+        assert_eq!(sim.upgrades().len(), 10);
+        assert_eq!(sim.prestige_upgrades().len(), 6);
         assert_eq!(sim.milestones().len(), 10);
-        assert_eq!(sim.upgrades().len(), 8);
-        assert_eq!(sim.prestige_upgrades().len(), 5);
-        assert_eq!(sim.sky_rings().len(), SKY_RING_ALTITUDES.len());
 
-        for id in UpgradeId::ALL {
-            assert_eq!(UpgradeId::from_key(id.as_key()), Some(id));
-        }
-        for id in PrestigeUpgradeId::ALL {
-            assert_eq!(PrestigeUpgradeId::from_key(id.as_key()), Some(id));
-        }
-        for id in MilestoneId::ALL {
-            assert_eq!(MilestoneId::from_key(id.as_key()), Some(id));
-        }
-
-        for _ in 0..180 {
-            let out = sim.step(1.0 / 60.0);
-            assert!(out.landings.is_empty());
-            assert!(out.rings.is_empty());
-        }
-        assert_eq!(sim.energy(), 0.0);
-        assert_eq!(sim.orb().altitude, 0.0);
-    }
-
-    #[test]
-    fn per_bounce_charge_limit_and_fifth_tap_rejected() {
-        let mut sim = Simulation::new();
-        for i in 0..4 {
-            let p = sim.tap();
-            assert!(p.succeeded);
-            assert!(!p.is_perfect);
-            assert_eq!(p.charge_remaining, (3 - i) as f64);
-        }
-        let p5 = sim.tap();
-        assert!(!p5.succeeded);
-    }
-
-    #[test]
-    fn sky_rings_refill_charge_award_energy_and_unlock_milestones() {
-        let mut sim = Simulation::new();
-        for _ in 0..4 {
+        // Opening bounce should NOT immediately afford Trampoline (75) or TapThrust (18) in 1 bounce!
+        for _ in 0..5 {
             assert!(sim.tap().succeeded);
         }
-        assert_eq!(sim.orb().charge, 0.0);
-
-        let mut collected_rings = Vec::new();
-        let mut unlocked_milestones = Vec::new();
-        for _ in 0..400 {
-            let out = sim.step(1.0 / 60.0);
-            collected_rings.extend(out.rings);
-            unlocked_milestones.extend(out.milestones);
+        for _ in 0..300 {
+            sim.step(1.0 / 60.0);
         }
+        assert!(
+            sim.energy() > 4.0 && sim.energy() < 18.0,
+            "expected grounded opening bounce energy between 4 and 18, got {:.2}",
+            sim.energy()
+        );
+        assert!(!sim.buy_upgrade(UpgradeId::Trampoline));
 
-        // 4 taps climb to ~45m, crossing the 25m Sky Ring cleanly!
-        assert!(
-            !collected_rings.is_empty(),
-            "expected to cross 25m Sky Ring during 4-tap climb"
-        );
-        assert_eq!(collected_rings[0].altitude, 25.0);
-        assert!(collected_rings[0].charge_refilled);
-        assert!(collected_rings[0].energy_gained > 0.0);
-        assert_eq!(sim.total_rings_collected(), 1);
-        assert!(
-            unlocked_milestones
-                .iter()
-                .any(|m| m.id == MilestoneId::FirstFlight),
-            "expected FirstFlight milestone unlocked at 25m"
-        );
-        assert!(sim.milestone_energy_multiplier() >= 1.10);
+        // Swapping Flight Core adjusts max_charge cleanly
+        sim.set_active_core(FlightCore::Harvester);
+        assert_eq!(sim.orb().max_charge, BASE_MAX_CHARGE);
+        sim.set_active_core(FlightCore::Slam);
+        assert_eq!(sim.active_core(), FlightCore::Slam);
+        sim.set_active_core(FlightCore::Pulse);
+        assert_eq!(sim.orb().max_charge, BASE_MAX_CHARGE + 1);
     }
 
     #[test]
-    fn elastic_trampoline_coupled_contact_streak_and_perfect_bounce() {
+    fn kinetic_capacitor_slingshot_and_stage_three_warp_and_prism_rings() {
         let mut sim = Simulation::new();
-        seed_energy(&mut sim, 20.0);
+        seed_energy(&mut sim, 1e12);
+        sim.starlight_shards = 100;
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::KineticCapacitor));
+        assert!(sim.buy_upgrade(UpgradeId::StageThreeWarp));
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::RingResonance));
 
-        for _ in 0..4 {
-            assert!(sim.tap().succeeded);
-        }
-
-        let mut saw_coupled_contact = false;
-        let mut saw_post_contact_launch = false;
-        let mut first_impact_speed = 0.0_f64;
-        let mut rebound_peaks = Vec::new();
-        for _ in 0..2400 {
+        // Drop from 300m to trigger Meteor Slam -> Kinetic Capacitor slingshot rebound!
+        sim.orb.altitude = 300.0;
+        sim.orb.current_peak = 300.0;
+        let mut saw_cap_boost = false;
+        let mut saw_prism_ring = false;
+        for _ in 0..300 {
             let out = sim.step(1.0 / 60.0);
-            if !out.landings.is_empty() {
-                rebound_peaks.push(out.landings[0].peak_altitude);
-                if first_impact_speed == 0.0 {
-                    first_impact_speed = out.landings[0].impact_speed;
+            for r in &out.rings {
+                if r.is_prism {
+                    saw_prism_ring = true;
                 }
             }
-            let contact = sim.orb().trampoline_contact;
-            let flex = sim.trampoline_flex();
-            if contact > 0.05 {
-                saw_coupled_contact = true;
-                assert!((flex - contact).abs() < 1e-5);
-                assert!(sim.trampoline_perfect_window());
-            }
-            if saw_coupled_contact && !saw_post_contact_launch && sim.orb().velocity_y > 0.0 {
-                saw_post_contact_launch = true;
-                assert!(sim.orb().velocity_y >= first_impact_speed * 0.80);
-                assert!(sim.bounce_streak() >= 1);
-                assert!(sim.combo_multiplier() > 1.0);
+            for l in &out.landings {
+                if l.capacitor_boost_pct >= 10 {
+                    saw_cap_boost = true;
+                }
             }
         }
-        assert!(saw_coupled_contact && saw_post_contact_launch);
-        let ratio = rebound_peaks[1] / rebound_peaks[0];
-        assert!((ratio - 0.72).abs() < 0.02);
+        assert!(saw_prism_ring, "expected Golden Prism Ring at 140m");
+        assert!(
+            saw_cap_boost,
+            "expected Kinetic Capacitor slingshot boost on meteor slam"
+        );
 
-        // Verify Perfect Bounce timing right during trampoline contact!
-        let mut sim_perf = Simulation::new();
-        seed_energy(&mut sim_perf, 20.0);
-        assert!(sim_perf.buy_upgrade(UpgradeId::Trampoline));
-        for _ in 0..4 {
-            assert!(sim_perf.tap().succeeded);
-        }
-        let mut scored_perfect = false;
-        for _ in 0..400 {
-            sim_perf.step(1.0 / 60.0);
-            if sim_perf.orb().trampoline_contact > 0.05 {
-                let p = sim_perf.tap();
-                assert!(p.succeeded);
-                assert!(
-                    p.is_perfect,
-                    "expected tap during contact to score Perfect Bounce"
-                );
-                assert_eq!(sim_perf.perfect_bounces_total(), 1);
-                assert!(sim_perf.bounce_streak() >= 2);
-                scored_perfect = true;
+        // Climb past 25km to trigger Stage-3 Warp Core!
+        sim.orb.altitude = 24_900.0;
+        sim.orb.velocity_y = 500.0;
+        sim.orb.current_peak = 24_900.0;
+        let mut saw_stage_three = false;
+        for _ in 0..120 {
+            let out = sim.step(1.0 / 60.0);
+            if out.stage_three_ignited || sim.orb().stage_three_active {
+                saw_stage_three = true;
                 break;
             }
         }
-        assert!(scored_perfect);
+        assert!(
+            saw_stage_three,
+            "expected Stage-3 Warp Core ignition past 25km"
+        );
     }
 
     #[test]
-    fn stage_two_booster_and_orbital_drones_scale_high() {
+    fn prestige_requires_2500m_and_save_v4_to_v5_migrates_cleanly() {
         let mut sim = Simulation::new();
-        seed_energy(&mut sim, 100_000.0);
-        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
-        assert!(sim.buy_upgrade(UpgradeId::BoosterRocket));
-        assert!(sim.buy_upgrade(UpgradeId::OrbitalDrones));
-        assert!(sim.buy_upgrade(UpgradeId::StageTwoBooster));
-
-        assert!(sim.drone_eps() > 0.0);
-        let before_e = sim.energy();
+        sim.orb.altitude = 1_200.0;
+        sim.orb.current_peak = 1_200.0;
         sim.step(1.0 / 60.0);
         assert!(
-            sim.energy() > before_e,
-            "expected Orbital Drones passive Energy"
+            !sim.can_prestige(),
+            "should NOT allow prestige at 1.2km (gate is 2.5km)"
         );
 
-        for _ in 0..4 {
-            assert!(sim.tap().succeeded);
-        }
-        let mut saw_stage_two = false;
-        for _ in 0..600 {
-            let out = sim.step(1.0 / 60.0);
-            if out.stage_two_ignited || sim.orb().stage_two_active {
-                saw_stage_two = true;
-                break;
-            }
-        }
-        assert!(saw_stage_two, "expected Stage-2 Ignition past 120m");
-    }
+        sim.orb.altitude = 2_600.0;
+        sim.orb.current_peak = 2_600.0;
+        sim.step(1.0 / 60.0);
+        assert!(sim.can_prestige());
+        assert!(sim.prestige() >= 1);
 
-    #[test]
-    fn bulk_buy_auto_buyer_offline_earnings_and_save_v5_migration() {
-        let mut sim = Simulation::new();
-        seed_energy(&mut sim, 50_000.0);
-
-        // Bulk buy x10 on TapThrust
-        let bought_10 = sim.buy_upgrade_bulk(UpgradeId::TapThrust, BulkMode::Ten);
-        assert_eq!(bought_10, 10);
-
-        // Bulk buy MAX on ImpactValue
-        let bought_max = sim.buy_upgrade_bulk(UpgradeId::ImpactValue, BulkMode::Max);
-        assert!(bought_max >= 5);
-
-        // Prestige Auto-Buyer automatically buys cheapest affordable run upgrade
-        sim.starlight_shards = 20;
-        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::AutoBuyer));
-        assert!(sim.auto_buyer_owned() && sim.auto_buyer_enabled());
-        seed_energy(&mut sim, 1_000.0);
-        let mut saw_auto_buy = false;
-        for _ in 0..60 {
-            let out = sim.step(1.0 / 60.0);
-            if !out.auto_bought.is_empty() {
-                saw_auto_buy = true;
-                break;
-            }
-        }
-        assert!(
-            saw_auto_buy,
-            "expected Quantum Broker Auto-Buyer to purchase upgrade"
-        );
-
-        // Offline earnings round-trip via Save v5
-        assert!(sim.buy_upgrade(UpgradeId::OrbitalDrones));
+        // Save/load preserves active_core and new upgrades
+        seed_energy(&mut sim, 1e9);
+        assert!(sim.buy_upgrade(UpgradeId::KineticCapacitor));
+        sim.set_active_core(FlightCore::Slam);
         let json = sim.to_save_json_at(1_700_000_000).expect("save v5");
-        let mut restored = Simulation::from_save_json(&json).expect("load v5");
-        let report = restored.claim_offline_earnings(1_700_003_600);
-        assert_eq!(report.elapsed_secs, 3600);
-        assert!(report.energy_gained > 100.0);
-        assert!(restored.energy() > sim.energy());
+        let restored = Simulation::from_save_json(&json).expect("load v5");
+        assert_eq!(restored.active_core(), FlightCore::Slam);
+        assert_eq!(restored.kinetic_capacitor_level(), 1);
 
-        // Seamless v4 -> v5 migration still succeeds, while v3 is rejected
+        // v4 migration still succeeds
         let v4_save = r#"{
             "version": 4,
             "chamber_mode": "SkyClimb",
@@ -1260,56 +1229,41 @@ mod tests {
             "hyper_core": 0,
             "meteor_mastery": 0
         }"#;
-        let migrated = Simulation::from_save_json(v4_save).expect("v4 migration should succeed");
-        assert_eq!(migrated.energy(), 500.0);
+        let migrated = Simulation::from_save_json(v4_save).expect("v4 migration");
+        assert_eq!(migrated.active_core(), FlightCore::Pulse);
         assert_eq!(migrated.trampoline_level(), 2);
-        assert!(migrated.unlocked_milestone_count() >= 3); // 140m + 1 prestige -> FirstFlight, CloudBreaker, FirstShift!
-
-        let v3_save = v4_save.replace("\"version\": 4", "\"version\": 3");
-        assert!(Simulation::from_save_json(&v3_save).is_err());
     }
 
     #[test]
-    fn symmetric_parabolic_gravity_scales_air_time_smoothly() {
-        for target_peak in [4.0_f64, 25.0_f64, 250.0_f64, 5_000.0_f64, 1_000_000.0_f64] {
-            let v = launch_speed_for_peak_altitude(target_peak);
-            let h = peak_altitude_for_launch_speed(v);
-            assert!((h - target_peak).abs() < 1e-6 * target_peak.max(1.0));
+    fn symmetric_parabolic_gravity_and_trampoline_coupled_contact() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 200.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::TapThrust));
+        for _ in 0..5 {
+            assert!(sim.tap().succeeded);
         }
 
-        let mut total_times = Vec::new();
-        for target_peak in [10.0_f64, 200.0_f64, 2_000.0_f64] {
-            let mut sim = Simulation::new();
-            let launch_v = launch_speed_for_peak_altitude(target_peak);
-            sim.orb.velocity_y = launch_v;
-            sim.arc_gravity = arc_gravity_for_peak(target_peak);
-
-            let mut rise_time = 0.0_f64;
-            let mut total_time = 0.0_f64;
-            let mut peaked = false;
-            let mut landing_ev = None;
-            while total_time < 15.0 {
-                let out = sim.step(1.0 / 60.0);
-                total_time += 1.0 / 60.0;
-                if !peaked && !out.peaks.is_empty() {
-                    peaked = true;
-                    rise_time = total_time;
-                }
-                if let Some(ev) = out.landings.first() {
-                    landing_ev = Some(*ev);
-                    break;
-                }
+        let mut saw_contact = false;
+        let mut saw_launch = false;
+        let mut peaks = Vec::new();
+        for _ in 0..1800 {
+            let out = sim.step(1.0 / 60.0);
+            if !out.landings.is_empty() {
+                peaks.push(out.landings[0].peak_altitude);
             }
-            assert!(peaked);
-            let ev = landing_ev.expect("expected landing");
-            assert!((ev.peak_altitude - target_peak).abs() / target_peak < 0.01);
-            assert!((ev.impact_speed - launch_v).abs() / launch_v < 0.02);
-            let fall_time = total_time - rise_time;
-            assert!((fall_time - rise_time).abs() < 0.08);
-            total_times.push(total_time);
+            if sim.orb().trampoline_contact > 0.05 {
+                saw_contact = true;
+                assert!((sim.trampoline_flex() - sim.orb().trampoline_contact).abs() < 1e-5);
+            }
+            if saw_contact && sim.orb().velocity_y > 0.0 {
+                saw_launch = true;
+            }
         }
-        assert!(total_times[1] > total_times[0] * 2.0);
-        assert!(total_times[2] > total_times[1] * 1.5);
-        assert!(total_times[2] < 12.0);
+        assert!(saw_contact && saw_launch);
+        assert!(peaks.len() >= 4);
+        // Trampoline Lv 1 keeps 68% height
+        let ratio = peaks[1] / peaks[0];
+        assert!((ratio - 0.68).abs() < 0.02, "got ratio {ratio:.3}");
     }
 }

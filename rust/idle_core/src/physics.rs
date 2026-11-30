@@ -1,12 +1,12 @@
 //! Unlimited-sky vertical gravity-bounce physics (real meters), coupled elastic trampoline
-//! repeat-bounce, smooth-throttle Stage-1 & Stage-2 booster burns, floating sky rings,
-//! meteor re-entry slam, and sky zone unlocks.
+//! repeat-bounce, Kinetic Capacitor slingshot, Stage-1/2/3 booster burns, floating Sky Rings &
+//! Golden Prism Rings, meteor re-entry slam, and sky zone unlocks.
 
 use serde::{Deserialize, Serialize};
 
 use crate::economy::{
-    BASE_MAX_CHARGE, MilestoneUnlockEvent, STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone,
-    sky_zone_for_altitude,
+    BASE_MAX_CHARGE, MilestoneUnlockEvent, STAGE_THREE_TRIGGER_ALTITUDE,
+    STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone, sky_zone_for_altitude,
 };
 
 /// Base downward gravitational acceleration in meters per second squared.
@@ -20,7 +20,7 @@ pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
 /// Post-release grace window (seconds) where tapping right off the trampoline still scores a Perfect Bounce.
 pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.095;
 
-/// Altitudes (meters) of calm floating Sky Rings that refill +1 Charge and award burst Energy per arc.
+/// Altitudes (meters) of calm floating Sky Rings that refill Charge and award burst Energy per arc.
 pub const SKY_RING_ALTITUDES: [f64; 16] = [
     25.0,
     65.0,
@@ -39,6 +39,11 @@ pub const SKY_RING_ALTITUDES: [f64; 16] = [
     100_000_000.0,
     1_000_000_000.0,
 ];
+
+/// Returns whether ring `index` is a Golden Prism Ring when `ring_resonance_level >= 1`.
+pub fn is_prism_ring_index(index: usize, ring_resonance_level: u32) -> bool {
+    ring_resonance_level >= 1 && index >= 2 && (index - 2).is_multiple_of(3)
+}
 
 /// Returns symmetric constant-per-arc downward gravitational acceleration (`m/s^2`) for a bounce
 /// reaching `peak_altitude` meters.
@@ -112,6 +117,7 @@ pub struct OrbState {
     pub rocket_burn_remaining: f32,
     pub rocket_burn_duration: f32,
     pub stage_two_active: bool,
+    pub stage_three_active: bool,
     pub meteor_intensity: f32,
 }
 
@@ -131,6 +137,7 @@ impl Default for OrbState {
             rocket_burn_remaining: 0.0,
             rocket_burn_duration: 0.0,
             stage_two_active: false,
+            stage_three_active: false,
             meteor_intensity: 0.0,
         }
     }
@@ -154,12 +161,13 @@ impl TrampolineContactState {
     }
 }
 
-/// Read-only view of a floating Sky Ring in meter space.
+/// Read-only view of a floating Sky Ring (or Golden Prism Ring) in meter space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyRingView {
     pub index: usize,
     pub altitude: f64,
     pub collected: bool,
+    pub is_prism: bool,
 }
 
 /// Emitted when the orb flies through a floating Sky Ring.
@@ -169,6 +177,7 @@ pub struct RingCollectEvent {
     pub altitude: f64,
     pub energy_gained: f64,
     pub charge_refilled: bool,
+    pub is_prism: bool,
 }
 
 /// Emitted when the orb lands back on the floor or trampoline (`altitude == 0.0`).
@@ -179,6 +188,7 @@ pub struct LandingEvent {
     pub used_trampoline: bool,
     pub impact_speed: f64,
     pub meteor_multiplier: f64,
+    pub capacitor_boost_pct: u32,
 }
 
 /// Emitted when the orb reaches an apex (`>= 1.0m`) on a climb arc.
@@ -219,6 +229,7 @@ pub struct StepOutput {
     pub auto_bought: Vec<UpgradeId>,
     pub rocket_ignited: bool,
     pub stage_two_ignited: bool,
+    pub stage_three_ignited: bool,
 }
 
 /// Frame parameters for the vertical sky-climb physics step.
@@ -234,6 +245,13 @@ pub(crate) struct SkyClimbParams {
     pub stage_two_level: u32,
     pub stage_two_accel: f64,
     pub stage_two_burn_duration: f32,
+    pub kinetic_capacitor_boost: f64,
+    pub stage_three_level: u32,
+    pub stage_three_accel: f64,
+    pub stage_three_burn_duration: f32,
+    pub ring_resonance_level: u32,
+    pub ring_resonance_per_ring: f64,
+    pub core_meteor_bonus_mult: f64,
     pub prestige_energy_multiplier: f64,
     pub milestone_energy_multiplier: f64,
     pub combo_multiplier: f64,
@@ -250,7 +268,9 @@ pub(crate) struct SkyClimbRuntime<'a> {
     pub peak_emitted_this_arc: &'a mut bool,
     pub arc_beat_record: &'a mut bool,
     pub stage_two_fired_this_arc: &'a mut bool,
+    pub stage_three_fired_this_arc: &'a mut bool,
     pub collected_rings: &'a mut [bool; SKY_RING_ALTITUDES.len()],
+    pub rings_collected_this_arc: &'a mut u32,
     pub trampoline_flex: &'a mut f32,
     pub trampoline_flex_vel: &'a mut f32,
     pub peak_meteor_intensity: &'a mut f32,
@@ -265,11 +285,10 @@ pub(crate) struct PhysicsStepEvents {
     pub rings: Vec<RingCollectEvent>,
     pub rocket_ignited: bool,
     pub stage_two_ignited: bool,
+    pub stage_three_ignited: bool,
 }
 
 /// Immediately releases an active coupled trampoline contact into upward flight.
-///
-/// When `perfect_boost` is `true`, boosts launch velocity by `1.28x` for a Perfect Bounce!
 pub(crate) fn release_trampoline_contact(
     orb: &mut OrbState,
     contact: &mut TrampolineContactState,
@@ -305,13 +324,14 @@ pub(crate) fn release_trampoline_contact(
         orb.rocket_burn_remaining = released.rocket_burn_duration;
         orb.rocket_burn_duration = released.rocket_burn_duration;
         orb.stage_two_active = false;
+        orb.stage_three_active = false;
         rocket_ignited = true;
     }
     rocket_ignited
 }
 
-/// Integrates symmetric parabolic gravity, smooth-throttle Stage-1 & Stage-2 rocket burns,
-/// floating sky rings, meteor re-entry, apex/landing detection, and coupled trampoline rebound.
+/// Integrates symmetric parabolic gravity, Stage-1/2/3 burns, Sky Rings / Golden Prism Rings,
+/// Kinetic Capacitor slingshots, meteor re-entry, apex/landing detection, and coupled trampoline rebound.
 pub(crate) fn step_sky_climb(
     orb: &mut OrbState,
     dt: f32,
@@ -333,6 +353,7 @@ pub(crate) fn step_sky_climb(
         rings: Vec::new(),
         rocket_ignited: false,
         stage_two_ignited: false,
+        stage_three_ignited: false,
     };
 
     let is_resting = !rt.contact.is_active()
@@ -346,6 +367,7 @@ pub(crate) fn step_sky_climb(
         orb.trampoline_contact = 0.0;
         orb.meteor_intensity = 0.0;
         orb.stage_two_active = false;
+        orb.stage_three_active = false;
         *rt.arc_gravity = GRAVITY;
         *rt.bounce_streak = 0;
         relax_squash_toward(orb, 1.0, dt);
@@ -397,6 +419,7 @@ pub(crate) fn step_sky_climb(
                 orb.trampoline_contact = 0.0;
                 orb.meteor_intensity = 0.0;
                 orb.stage_two_active = false;
+                orb.stage_three_active = false;
                 *rt.arc_gravity = GRAVITY;
                 *rt.bounce_streak = 0;
                 relax_squash_toward(orb, 1.0, step_dt as f32);
@@ -406,8 +429,23 @@ pub(crate) fn step_sky_climb(
             orb.trampoline_contact = 0.0;
             let prev_alt = orb.altitude;
 
-            // Check automatic Stage-2 Ignition when climbing past 120m (once per arc)
-            if params.stage_two_level >= 1
+            // Automatic Stage-3 Warp Core burn past 25km (once per arc)
+            if params.stage_three_level >= 1
+                && !*rt.stage_three_fired_this_arc
+                && orb.velocity_y > 0.0
+                && orb.altitude >= STAGE_THREE_TRIGGER_ALTITUDE
+                && orb.rocket_burn_remaining <= 0.0
+                && params.stage_three_burn_duration > 0.0
+            {
+                *rt.stage_three_fired_this_arc = true;
+                orb.rocket_burn_remaining = params.stage_three_burn_duration;
+                orb.rocket_burn_duration = params.stage_three_burn_duration;
+                orb.stage_two_active = false;
+                orb.stage_three_active = true;
+                events.stage_three_ignited = true;
+            }
+            // Automatic Stage-2 Ignition past 500m (once per arc)
+            else if params.stage_two_level >= 1
                 && !*rt.stage_two_fired_this_arc
                 && orb.velocity_y > 0.0
                 && orb.altitude >= STAGE_TWO_TRIGGER_ALTITUDE
@@ -418,10 +456,11 @@ pub(crate) fn step_sky_climb(
                 orb.rocket_burn_remaining = params.stage_two_burn_duration;
                 orb.rocket_burn_duration = params.stage_two_burn_duration;
                 orb.stage_two_active = true;
+                orb.stage_three_active = false;
                 events.stage_two_ignited = true;
             }
 
-            // 2. Smooth-throttle Booster Rocket / Stage-2 burn
+            // 2. Smooth-throttle Booster Rocket / Stage-2 / Stage-3 Warp burn
             if orb.rocket_burn_remaining > 0.0 {
                 let rem = orb.rocket_burn_remaining;
                 orb.rocket_burn_remaining = (rem - step_dt as f32).max(0.0);
@@ -432,7 +471,9 @@ pub(crate) fn step_sky_climb(
                 } else {
                     1.0
                 };
-                let active_accel = if orb.stage_two_active {
+                let active_accel = if orb.stage_three_active {
+                    params.stage_three_accel
+                } else if orb.stage_two_active {
                     params.stage_two_accel
                 } else {
                     params.rocket_accel
@@ -447,6 +488,7 @@ pub(crate) fn step_sky_climb(
                 orb.velocity_y = prev_vy + net_accel * step_dt;
                 if orb.rocket_burn_remaining <= 0.0 {
                     orb.stage_two_active = false;
+                    orb.stage_three_active = false;
                 }
 
                 orb.current_peak = orb.current_peak.max(orb.altitude);
@@ -476,6 +518,7 @@ pub(crate) fn step_sky_climb(
                     orb.altitude,
                     params,
                     rt.collected_rings,
+                    rt.rings_collected_this_arc,
                     &mut events.rings,
                 );
                 continue;
@@ -543,10 +586,11 @@ pub(crate) fn step_sky_climb(
                 orb.altitude.max(0.0),
                 params,
                 rt.collected_rings,
+                rt.rings_collected_this_arc,
                 &mut events.rings,
             );
 
-            // 4. Touchdown at altitude == 0.0 -> payout, charge refill, streak & coupled elastic contact
+            // 4. Touchdown at altitude == 0.0 -> balanced payout, ring resonance, capacitor slingshot
             if orb.altitude <= 0.0 && orb.velocity_y < 0.0 {
                 let impact_speed = orb.velocity_y.abs();
                 orb.altitude = 0.0;
@@ -561,16 +605,22 @@ pub(crate) fn step_sky_climb(
                     &mut events.zone_unlocks,
                 );
 
-                let peak_factor = (peak / 2.5).max(0.4).powf(1.32);
+                // Balanced idle height-to-energy curve (peak^0.96 so thrust never self-finances infinitely)
+                let peak_factor = (peak / 3.0).max(0.4).powf(0.96);
                 let zone_mult = sky_zone_for_altitude(orb.best_altitude).multiplier;
-                let meteor_multiplier = 1.0
-                    + (1.5 + 1.5 * params.meteor_mastery_level as f64)
-                        * (*rt.peak_meteor_intensity as f64);
+                let meteor_bonus = (1.2 + 1.0 * params.meteor_mastery_level as f64)
+                    * (*rt.peak_meteor_intensity as f64)
+                    * params.core_meteor_bonus_mult;
+                let meteor_multiplier = 1.0 + meteor_bonus;
+                let ring_resonance_mult =
+                    1.0 + (*rt.rings_collected_this_arc as f64) * params.ring_resonance_per_ring;
+
                 let landing_energy = params.impact_base_value
                     * peak_factor
                     * params.trampoline_multiplier
                     * zone_mult
                     * meteor_multiplier
+                    * ring_resonance_mult
                     * params.combo_multiplier
                     * params.prestige_energy_multiplier
                     * params.milestone_energy_multiplier;
@@ -580,12 +630,16 @@ pub(crate) fn step_sky_climb(
                 *rt.peak_emitted_this_arc = false;
                 *rt.arc_beat_record = false;
                 *rt.stage_two_fired_this_arc = false;
+                *rt.stage_three_fired_this_arc = false;
                 rt.collected_rings.fill(false);
+                *rt.rings_collected_this_arc = 0;
                 orb.flash = 1.0;
                 orb.rocket_burn_remaining = 0.0;
                 orb.stage_two_active = false;
+                orb.stage_three_active = false;
                 orb.meteor_intensity = 0.0;
 
+                let mut capacitor_boost_pct = 0_u32;
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
                     let retained_height = peak * params.trampoline_retention;
@@ -593,8 +647,17 @@ pub(crate) fn step_sky_climb(
                         *rt.bounce_streak = rt.bounce_streak.saturating_add(1);
                         *rt.best_streak = (*rt.best_streak).max(*rt.bounce_streak);
 
-                        let launch_g = arc_gravity_for_peak(retained_height);
-                        let launch_vy = launch_speed_for_peak_altitude(retained_height);
+                        // Kinetic Capacitor converts downward Meteor Slam intensity into slingshot velocity!
+                        let cap_frac =
+                            params.kinetic_capacitor_boost * (*rt.peak_meteor_intensity as f64);
+                        capacitor_boost_pct = (cap_frac * 100.0).round() as u32;
+                        let base_launch_vy = launch_speed_for_peak_altitude(retained_height);
+                        let launch_vy = base_launch_vy * (1.0 + cap_frac);
+                        let launch_g = if cap_frac > 1e-4 {
+                            arc_gravity_for_peak(peak_altitude_for_launch_speed(launch_vy))
+                        } else {
+                            arc_gravity_for_peak(retained_height)
+                        };
                         let dip_amp = ((impact_speed / 42.0).powf(0.50) as f32).clamp(0.36, 1.12);
                         *rt.contact = TrampolineContactState {
                             elapsed: 0.0,
@@ -632,6 +695,7 @@ pub(crate) fn step_sky_climb(
                     used_trampoline,
                     impact_speed,
                     meteor_multiplier,
+                    capacitor_boost_pct,
                 });
             }
         }
@@ -650,6 +714,7 @@ fn collect_crossed_sky_rings(
     curr_alt: f64,
     params: SkyClimbParams,
     collected_rings: &mut [bool; SKY_RING_ALTITUDES.len()],
+    rings_collected_this_arc: &mut u32,
     out_rings: &mut Vec<RingCollectEvent>,
 ) {
     let lo = prev_alt.min(curr_alt);
@@ -665,14 +730,20 @@ fn collect_crossed_sky_rings(
         }
         if ring_alt >= lo && ring_alt <= hi {
             collected_rings[idx] = true;
+            *rings_collected_this_arc = rings_collected_this_arc.saturating_add(1);
+
+            let is_prism = is_prism_ring_index(idx, params.ring_resonance_level);
+            let charge_grant = if is_prism { 2.0 } else { 1.0 };
             let max_c = orb.max_charge as f64;
             let charge_refilled = orb.charge < max_c - 1e-6;
-            orb.charge = (orb.charge + 1.0).min(max_c);
+            orb.charge = (orb.charge + charge_grant).min(max_c);
 
-            let alt_factor = (ring_alt / 2.5).max(1.0).powf(1.15);
+            let prism_mult = if is_prism { 3.0 } else { 1.0 };
+            let alt_factor = (ring_alt / 3.0).max(1.0).powf(0.92);
             let energy = params.impact_base_value
                 * alt_factor
-                * 0.45
+                * 0.35
+                * prism_mult
                 * zone_mult
                 * params.combo_multiplier
                 * params.prestige_energy_multiplier
@@ -683,6 +754,7 @@ fn collect_crossed_sky_rings(
                 altitude: ring_alt,
                 energy_gained: energy,
                 charge_refilled,
+                is_prism,
             });
         }
     }
