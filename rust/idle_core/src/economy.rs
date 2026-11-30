@@ -25,7 +25,7 @@ pub const OFFLINE_MIN_SECS: u64 = 30;
 /// Maximum offline duration (seconds) credited per session (8 hours).
 pub const OFFLINE_MAX_SECS: u64 = 8 * 3600;
 
-const EPS_WINDOW_SECS: f64 = 5.0;
+const EPS_WINDOW_SECS: f64 = 20.0;
 const MAX_BULK_PURCHASE: u32 = 500;
 
 /// Swappable Flight Core allowing players to specialize their build anytime in the Store.
@@ -656,6 +656,7 @@ impl UpgradeState {
         level_power * alt_factor * self.impact_base_value() * 0.45 * core.drone_mult()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view(
         self,
         id: UpgradeId,
@@ -663,13 +664,14 @@ impl UpgradeState {
         prestige: PrestigeUpgradeState,
         core: FlightCore,
         mode: BulkMode,
+        thrust_mult: f64,
+        warp_stage_mult: f64,
     ) -> UpgradeView {
         let level = self.level(id);
         let max_level = id.max_level();
         let is_maxed = self.is_maxed(id);
         let is_unlock = self.is_unlock(id);
         let (bulk_count, cost, can_afford) = self.bulk_quote(id, energy, mode);
-        let warp_mult = prestige.warp_thrust_mult();
         let hyper_core_lv = prestige.hyper_core;
 
         let cost_formatted = if is_maxed {
@@ -689,7 +691,7 @@ impl UpgradeState {
                 }
             }
             UpgradeId::TapThrust => {
-                let v = self.tap_launch_speed(warp_mult);
+                let v = self.tap_launch_speed(thrust_mult);
                 let single_boost_height = peak_altitude_for_launch_speed(v);
                 format!("+{} / pulse", format_altitude(single_boost_height))
             }
@@ -711,7 +713,7 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock Rocket Burn".to_string()
                 } else {
-                    let accel = self.rocket_accel(warp_mult, core);
+                    let accel = self.rocket_accel(thrust_mult, core);
                     let dur = self.rocket_burn_duration();
                     format!("{} m/s² • {dur:.1}s", format_number(accel))
                 }
@@ -729,7 +731,7 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock 250m Stage-2".to_string()
                 } else {
-                    let accel = self.stage_two_accel(warp_mult, core);
+                    let accel = self.stage_two_accel(thrust_mult * warp_stage_mult, core);
                     let dur = self.stage_two_burn_duration();
                     format!("{} m/s² @250m • {dur:.1}s", format_number(accel))
                 }
@@ -746,7 +748,7 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock 10km Stage-3 Warp".to_string()
                 } else {
-                    let accel = self.stage_three_accel(warp_mult, core);
+                    let accel = self.stage_three_accel(thrust_mult * warp_stage_mult, core);
                     let dur = self.stage_three_burn_duration();
                     format!("{} m/s² @10km • {dur:.1}s", format_number(accel))
                 }
@@ -1180,7 +1182,7 @@ fn format_multiplier(mult: f64) -> String {
     }
 }
 
-/// Tracks energy earned over a rolling 5-second window.
+/// Tracks energy earned over a rolling 20-second window.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RollingEps {
     elapsed_time: f64,

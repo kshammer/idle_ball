@@ -36,8 +36,15 @@
 - [x] **3 Harmonic Synth Instruments:** *Vapor Sine*, *Lo-Fi Rhodes*, *Dream Pad* + live master SFX volume control.
 - [x] **Settings Modal & Mobile Polish:** Volume slider, Haptics toggle (`Input.vibrate_handheld` on Perfect Bounce / Slam), Base64 Export/Import Save Code backup, persistent `user://skyclimb_prefs.json`, and Lifetime Journey Stats panel.
 
-### Milestone 9 — App Store / Google Play Packaging (Next)
-- [ ] **Mobile Touch & Safe-Area Polish:** Notch / Dynamic Island safe-area insets (`DisplayServer.get_display_safe_area()`), splash icon, and portrait orientation lock.
+### Milestone 9 — Tactile Rhythm, Starlight Comets, Daily Resonance & Core QA Hardening [DONE]
+- [x] **Core QA Hardening & Economy Accuracy:** `fold_best_altitude` Cosmic Fold anti-exploit gate (preserved across Horizon Shift, reset on Cosmic Fold, seamless save migration), permanent `lifetime_bounces` & `lifetime_prestiges` stats, SI `Gm`/`Tm` altitude formatting across Rust & Godot, 20-second steady rolling EPS + arc-rate continuity, permanent global multiplier fairness in Offline Earnings, clean resets & safe `AstralHeadstart` inside Challenges, full thrust/cost readouts, actionable tab `★` badges, and combined Overdrive/Surge + Cosmic Event HUD banner.
+- [x] **Rhythmic Perfect Bounce Mastery:** Widened `140ms` post-release grace, `85ms` pre-impact input buffer using closed-form `impact_eta_secs()` (even at 0 Charge while falling!) auto-firing via `StepOutput.triggered_pulses`, and a serene converging pastel-gold timing ring in `ArenaView`.
+- [x] **Starlight Comets & Harmonic Surge:** Deterministic upper-sky collectible comets yielding *Starlight Cache* (60%), *2× Harmonic Surge* (25%, up to 120s), or *Chrono Spark* (15%, `-15m` active Lab or `75s` cache fallback), tappable without spending Pulse Charge, with pastel starburst & Cmaj9 harp arpeggio (`play_comet_chime()`).
+- [x] **Daily Resonance Check-In Streak:** Forgiving 7-day check-in streak (48h grace gap) in the `LAB` tab awarding Energy, Overdrive, Starlight Shards, and Day-7 permanent Daily Mastery (`+10%` Energy/stack up to `2.0×`).
+- [x] **Mobile Safe-Area Insets & Active Challenge Pill:** Dynamic notch/safe-area inset margins (`DisplayServer.get_display_safe_area()`, safely guarded in headless mode) and an unobtrusive playfield Trial status pill during active Cosmic Challenges.
+
+### Milestone 10 — App Store / Google Play Packaging (Next)
+- [ ] **App Store Polish Assets:** Splash screen, adaptive mobile app icon, and portrait orientation lock manifest configuration.
 - [ ] **Native Store SDK Bridges:** Wire Google Play Billing / StoreKit 2 to *Cosmic Supporter Pack* (`2×` offline, `+1` Lab slot, `24h` offline cap) and AdMob/Unity Ads opt-in hooks to `activate_overdrive()` & `claim_offline_double_bonus()`.
 - [ ] **Cross-Compile Release Artifacts:** `aarch64-linux-android` + `aarch64-apple-ios` Rust release libraries and Godot Android AAB / iOS Xcode export presets.
 

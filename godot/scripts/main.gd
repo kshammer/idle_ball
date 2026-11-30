@@ -10,6 +10,7 @@ var _audio: HarmonicAudio
 var _arena: ArenaView
 var _store_window: StoreWindow
 var _settings_window: Control
+var _safe_margin: MarginContainer
 var _backdrop_mat: ShaderMaterial
 
 var _theme_id: int = 0
@@ -61,6 +62,9 @@ func _ready() -> void:
 	_init_simulation()
 	_init_audio()
 	_build_ui()
+	_apply_safe_area_insets()
+	if get_viewport() != null:
+		get_viewport().size_changed.connect(_apply_safe_area_insets)
 	_load_prefs()
 	_load_game()
 	if _sim != null:
@@ -121,7 +125,8 @@ func _sync_store_window(hud: Dictionary) -> void:
 		_sim.get_milestones(),
 		_sim.get_research_projects(now_ts),
 		_sim.get_void_relics(),
-		_sim.get_challenges()
+		_sim.get_challenges(),
+		_sim.get_daily_status(now_ts)
 	)
 
 
@@ -160,21 +165,21 @@ func _build_ui() -> void:
 	add_child(backdrop)
 
 	# 2. Safe portrait margins container
-	var margin := MarginContainer.new()
-	margin.name = "SafeMargin"
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_left", 32)
-	margin.add_theme_constant_override("margin_right", 32)
-	margin.add_theme_constant_override("margin_top", 36)
-	margin.add_theme_constant_override("margin_bottom", 32)
-	add_child(margin)
+	_safe_margin = MarginContainer.new()
+	_safe_margin.name = "SafeMargin"
+	_safe_margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_safe_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_safe_margin.add_theme_constant_override("margin_left", 32)
+	_safe_margin.add_theme_constant_override("margin_right", 32)
+	_safe_margin.add_theme_constant_override("margin_top", 36)
+	_safe_margin.add_theme_constant_override("margin_bottom", 32)
+	add_child(_safe_margin)
 
 	var root_vbox := VBoxContainer.new()
 	root_vbox.name = "MainLayout"
 	root_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_vbox.add_theme_constant_override("separation", 14)
-	margin.add_child(root_vbox)
+	_safe_margin.add_child(root_vbox)
 
 	# 3. Compact Top Glass HUD Panel
 	var hud_panel := _build_hud_panel()
@@ -186,6 +191,7 @@ func _build_ui() -> void:
 	_arena.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_arena.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_arena.playfield_tapped.connect(_on_playfield_tapped)
+	_arena.comet_tapped.connect(_on_comet_tapped)
 	root_vbox.add_child(_arena)
 
 	# 5. Bottom Store Bar
@@ -201,6 +207,7 @@ func _build_ui() -> void:
 	_store_window.flight_core_selected.connect(_on_flight_core_selected)
 	_store_window.research_requested.connect(_on_research_requested)
 	_store_window.overdrive_requested.connect(_on_overdrive_requested)
+	_store_window.daily_claim_requested.connect(_on_daily_claim_requested)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
 	_store_window.cosmic_fold_requested.connect(_on_cosmic_fold_requested)
@@ -777,6 +784,17 @@ func _process(delta: float) -> void:
 			if bool(ap.get("succeeded", false)):
 				_audio.play_tap()
 
+	var triggered_pulses: Array = step_result.get("triggered_pulses", [])
+	if not triggered_pulses.is_empty():
+		for tp in triggered_pulses:
+			_arena.add_pulse(tp)
+			if bool(tp.get("succeeded", false)):
+				if bool(tp.get("is_perfect", false)):
+					_audio.play_perfect_bounce()
+					_vibrate(22)
+				else:
+					_audio.play_tap()
+
 	var peaks: Array = step_result.get("peaks", [])
 	if not peaks.is_empty():
 		_arena.add_peaks(peaks)
@@ -902,14 +920,26 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 
 	_zone_progress_bar.value = clampf(float(hud.get("zone_progress_frac", 0.0)), 0.0, 1.0)
 	_next_goal_label.text = String(hud.get("next_goal_text", ""))
-	if bool(hud.get("overdrive_active", false)):
-		_cosmic_event_label.text = "⚡ +50%% (%s)" % String(hud.get("overdrive_formatted", ""))
-		_cosmic_event_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.52, 0.98))
+	var ev_name := String(hud.get("cosmic_event_name", "Solar Wind")).to_upper()
+	var ev_eff := String(hud.get("cosmic_event_effect", "+35% Thrust"))
+	var surge_on := bool(hud.get("harmonic_surge_active", false))
+	var od_on := bool(hud.get("overdrive_active", false))
+	if surge_on or od_on:
+		var parts: PackedStringArray = PackedStringArray()
+		if surge_on:
+			var s_fmt := String(hud.get("harmonic_surge_formatted", "")).replace(" ", "")
+			parts.append("★2× %s" % s_fmt)
+		if od_on:
+			var od_fmt := String(hud.get("overdrive_formatted", "")).replace(" ", "")
+			parts.append("⚡+50%% %s" % od_fmt)
+		parts.append(ev_name)
+		_cosmic_event_label.text = " • ".join(parts)
+		_cosmic_event_label.add_theme_color_override(
+			"font_color",
+			Color(0.56, 0.96, 0.96, 0.98) if surge_on else Color(0.98, 0.86, 0.52, 0.98)
+		)
 	else:
-		_cosmic_event_label.text = "%s • %s" % [
-			String(hud.get("cosmic_event_name", "Solar Wind")).to_upper(),
-			String(hud.get("cosmic_event_effect", "+35% Thrust"))
-		]
+		_cosmic_event_label.text = "%s • %s" % [ev_name, ev_eff]
 		_cosmic_event_label.add_theme_color_override("font_color", Color(0.84, 0.78, 0.98, 0.88))
 
 	var notifications := int(hud.get("total_store_notifications", 0))
@@ -939,9 +969,70 @@ func _on_playfield_tapped() -> void:
 		if bool(pulse.get("is_perfect", false)):
 			_audio.play_perfect_bounce()
 			_vibrate(22)
-		else:
+		elif float(pulse.get("energy_gained", 0.0)) > 0.0:
 			_audio.play_tap()
 	_refresh_ui()
+
+
+func _on_comet_tapped() -> void:
+	if _sim == null:
+		return
+	var res: Dictionary = _sim.collect_comet()
+	if bool(res.get("collected", false)):
+		_arena.add_comet_collect(res)
+		_audio.play_comet_chime()
+		_vibrate(16)
+		var now_ts := int(Time.get_unix_time_from_system())
+		var completed_res: Array = _sim.tick_clock(now_ts)
+		if not completed_res.is_empty():
+			_arena.add_research_completions(completed_res)
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_daily_claim_requested() -> void:
+	if _sim == null:
+		return
+	var now_ts := int(Time.get_unix_time_from_system())
+	var rep: Dictionary = _sim.claim_daily_reward(now_ts)
+	if bool(rep.get("claimed", false)):
+		_audio.play_prestige_chord()
+		_vibrate(18)
+		_arena.add_daily_claim_toast(String(rep.get("summary", "Daily Resonance Claimed!")))
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _apply_safe_area_insets() -> void:
+	if _safe_margin == null:
+		return
+	var left := 32
+	var right := 32
+	var top := 36
+	var bottom := 32
+	if DisplayServer.get_name() != "headless":
+		var win_size := Vector2(DisplayServer.window_get_size())
+		var safe := DisplayServer.get_display_safe_area()
+		var vp := get_viewport()
+		if win_size.x > 0.0 and win_size.y > 0.0 and safe.size.x > 0 and safe.size.y > 0 and vp != null:
+			var vp_size := vp.get_visible_rect().size
+			var scale_x := vp_size.x / win_size.x
+			var scale_y := vp_size.y / win_size.y
+			var inset_l := int(round(float(safe.position.x) * scale_x))
+			var inset_t := int(round(float(safe.position.y) * scale_y))
+			var inset_r := int(round(maxf(0.0, win_size.x - float(safe.end.x)) * scale_x))
+			var inset_b := int(round(maxf(0.0, win_size.y - float(safe.end.y)) * scale_y))
+			left = maxi(28, inset_l + 16)
+			right = maxi(28, inset_r + 16)
+			top = maxi(34, inset_t + 16)
+			bottom = maxi(28, inset_b + 16)
+	_safe_margin.add_theme_constant_override("margin_left", left)
+	_safe_margin.add_theme_constant_override("margin_right", right)
+	_safe_margin.add_theme_constant_override("margin_top", top)
+	_safe_margin.add_theme_constant_override("margin_bottom", bottom)
 
 
 func _on_upgrade_requested(upgrade_key: String, bulk_mode: int = 1) -> void:

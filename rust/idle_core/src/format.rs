@@ -62,7 +62,10 @@ pub fn format_rate(value: f64) -> String {
 /// - `< 100.0`: 1 decimal place (`"14.6m"`)
 /// - `100.0..1_000.0`: rounded integer (`"245m"`)
 /// - `1_000.0..1_000_000.0`: kilometers with 2 decimals (`"1.45km"`)
-/// - `>= 1_000_000.0`: scaled suffix with `m` (`"2.50Mm"`)
+/// - `1e6..1e9`: megameters (`"2.50Mm"`)
+/// - `1e9..1e12`: gigameters (`"10.00Gm"`)
+/// - `1e12..1e15`: terameters (`"2.50Tm"`)
+/// - `>= 1e15`: scientific notation (`"1.50e15m"`)
 pub fn format_altitude(meters: f64) -> String {
     if meters.is_nan() || meters <= 0.0 {
         return "0.0m".to_string();
@@ -88,7 +91,25 @@ pub fn format_altitude(meters: f64) -> String {
             return format!("{km:.2}km");
         }
     }
-    format!("{}m", format_number(meters))
+    if meters < 1_000_000_000.0 {
+        let mm = meters / 1_000_000.0;
+        if (mm * 100.0).round() < 100_000.0 {
+            return format!("{mm:.2}Mm");
+        }
+    }
+    if meters < 1_000_000_000_000.0 {
+        let gm = meters / 1_000_000_000.0;
+        if (gm * 100.0).round() < 100_000.0 {
+            return format!("{gm:.2}Gm");
+        }
+    }
+    if meters < 1_000_000_000_000_000.0 {
+        let tm = meters / 1_000_000_000_000.0;
+        if (tm * 100.0).round() < 100_000.0 {
+            return format!("{tm:.2}Tm");
+        }
+    }
+    format!("{meters:.2e}m")
 }
 
 #[cfg(test)]
@@ -144,5 +165,9 @@ mod tests {
         assert_eq!(format_altitude(420.0), "420m");
         assert_eq!(format_altitude(1_450.0), "1.45km");
         assert_eq!(format_altitude(2_500_000.0), "2.50Mm");
+        assert_eq!(format_altitude(999_999_999.9), "1.00Gm");
+        assert_eq!(format_altitude(10_000_000_000.0), "10.00Gm");
+        assert_eq!(format_altitude(2_500_000_000_000.0), "2.50Tm");
+        assert_eq!(format_altitude(1.5e15), "1.50e15m");
     }
 }

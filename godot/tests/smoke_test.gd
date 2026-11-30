@@ -281,6 +281,24 @@ func _run_tests() -> void:
 	if not _assert_true(earned_prisms >= 1, "Expected trigger_cosmic_fold() to award >= 1 Void Prism"):
 		sim.free()
 		return
+	# Smoke Check 1 (M9): Cosmic Fold anti-exploit, lifetime stats preservation, & SI Gm/Tm formatting
+	var post_fold_hud: Dictionary = sim.get_hud_snapshot()
+	if not _assert_true(not bool(post_fold_hud.get("can_cosmic_fold", true)), "Expected can_cosmic_fold == false immediately after Cosmic Fold"):
+		sim.free()
+		return
+	if not _assert_true(int(post_fold_hud.get("lifetime_bounces", 0)) >= 50, "Expected lifetime_bounces >= 50 preserved across Cosmic Fold"):
+		sim.free()
+		return
+	if not _assert_true(int(post_fold_hud.get("lifetime_prestiges", 0)) >= 2, "Expected lifetime_prestiges >= 2 preserved across Cosmic Fold"):
+		sim.free()
+		return
+	if not _assert_true(String(sim.format_altitude(1e10)) == "10.00Gm", "Expected format_altitude(1e10) == '10.00Gm'"):
+		sim.free()
+		return
+	if not _assert_true(String(sim.format_altitude(2.5e12)) == "2.50Tm", "Expected format_altitude(2.5e12) == '2.50Tm'"):
+		sim.free()
+		return
+
 	if not _assert_true(sim.buy_void_relic("echo_orb"), "Expected to afford and buy 'echo_orb' Void Relic"):
 		sim.free()
 		return
@@ -295,6 +313,65 @@ func _run_tests() -> void:
 		return
 	sim.exit_challenge()
 	if not _assert_true(String(sim.get_hud_snapshot().get("active_challenge_key", "x")) == "", "Expected exit_challenge() to clear active challenge"):
+		sim.free()
+		return
+
+	# Smoke Check 2 (M9): Pre-Impact Perfect Bounce Buffer & triggered_pulses bridge
+	var tramp_save := '{"version":5,"chamber_mode":"SkyClimb","energy":500.0,"total_energy":500.0,"total_bounces":5,"best_altitude":30.0,"run_best_altitude":30.0,"run_total_energy":500.0,"trampoline":1,"tap_thrust":1,"pulse_charge":0,"impact_value":1,"auto_pulse":0,"booster_rocket":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0}'
+	if not _assert_true(sim.load_json(tramp_save), "Expected load_json(tramp_save) to succeed"):
+		sim.free()
+		return
+	for _t in range(5):
+		sim.tap()
+	var buffered_pre_impact := false
+	var saw_triggered_perfect := false
+	for _s in range(360):
+		var cur_h: Dictionary = sim.get_hud_snapshot()
+		var eta := float(cur_h.get("trampoline_impact_eta", -1.0))
+		if not buffered_pre_impact and eta > 0.0 and eta <= 0.085:
+			var buf_ev: Dictionary = sim.tap()
+			if not _assert_true(bool(buf_ev.get("succeeded", false)), "Expected pre-impact buffered tap to succeed even at 0 charge"):
+				sim.free()
+				return
+			buffered_pre_impact = true
+		var sr: Dictionary = sim.step_sim(1.0 / 60.0)
+		var tps: Array = sr.get("triggered_pulses", [])
+		for tp in tps:
+			if bool(tp.get("succeeded", false)) and bool(tp.get("is_perfect", false)):
+				saw_triggered_perfect = true
+		if saw_triggered_perfect:
+			break
+	if not _assert_true(buffered_pre_impact and saw_triggered_perfect, "Expected pre-impact buffer to fire Perfect Bounce via triggered_pulses"):
+		sim.free()
+		return
+
+	# Smoke Check 3 (M9): Starlight Comet deterministic spawn & collect_comet() bridge
+	var saw_comet := false
+	for _c in range(500):
+		sim.step_sim(0.1)
+		if bool(sim.get_hud_snapshot().get("comet_active", false)):
+			saw_comet = true
+			break
+	if not _assert_true(saw_comet, "Expected Starlight Comet to spawn during active play"):
+		sim.free()
+		return
+	var comet_res: Dictionary = sim.collect_comet()
+	if not _assert_true(bool(comet_res.get("collected", false)) and not String(comet_res.get("label", "")).is_empty(), "Expected collect_comet() to succeed with popup label"):
+		sim.free()
+		return
+
+	# Smoke Check 4 (M9): Daily Resonance check-in streak bridge & duplicate-claim guard
+	var day_ts := 20000 * 86400 + 3600
+	var d_before: Dictionary = sim.get_daily_status(day_ts)
+	if not _assert_true(bool(d_before.get("can_claim", false)) and int(d_before.get("next_day", 0)) == 1, "Expected Day 1 Daily Resonance claimable"):
+		sim.free()
+		return
+	var d_claim: Dictionary = sim.claim_daily_reward(day_ts)
+	if not _assert_true(bool(d_claim.get("claimed", false)) and int(d_claim.get("day_number", 0)) == 1, "Expected claim_daily_reward() to claim Day 1"):
+		sim.free()
+		return
+	var d_dup: Dictionary = sim.claim_daily_reward(day_ts)
+	if not _assert_true(not bool(d_dup.get("claimed", true)), "Expected duplicate same-day Daily Resonance claim to be blocked"):
 		sim.free()
 		return
 
@@ -351,6 +428,9 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_research_count() == 10, "Expected 10 real-time research cards inside LAB tab"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_daily_claim_button() != null, "Expected DailyClaimButton inside LAB tab"):
 		main.queue_free()
 		return
 
@@ -492,6 +572,25 @@ func _run_tests() -> void:
 	if not _assert_true(not settings_win.is_open(), "Expected SettingsWindow closed after close_settings()"):
 		main.queue_free()
 		return
+
+	# Smoke Check 5 (M9): Combined Overdrive + Cosmic Event HUD label & notification counts
+	main_sim.activate_overdrive(7200.0)
+	main._refresh_ui()
+	var event_label := main.find_child("CosmicEventLabel", true, false) as Label
+	var ev_hud: Dictionary = main_sim.get_hud_snapshot()
+	var expected_ev_name := String(ev_hud.get("cosmic_event_name", "")).to_upper()
+	if not _assert_true(event_label != null and event_label.text.contains("+50%") and event_label.text.contains(expected_ev_name), "Expected CosmicEventLabel ('%s') to show BOTH Overdrive and '%s'" % [event_label.text if event_label != null else "", expected_ev_name]):
+		main.queue_free()
+		return
+
+	# Smoke Check 6 (M9): Active Challenge Pill & Safe-Area Insets in headless mode
+	main._apply_safe_area_insets()
+	main_sim.start_challenge("heavy_gravity")
+	await process_frame
+	if not _assert_true(String(main_sim.get_hud_snapshot().get("active_challenge_name", "")) == "Heavy Gravity", "Expected active_challenge_name == 'Heavy Gravity' for playfield pill"):
+		main.queue_free()
+		return
+	main_sim.exit_challenge()
 
 	main.queue_free()
 	await process_frame

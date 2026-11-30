@@ -86,6 +86,20 @@ pub struct SaveData {
     #[serde(default)]
     pub overdrive_remaining_secs: f64,
     #[serde(default)]
+    pub harmonic_surge_remaining_secs: f64,
+    #[serde(default)]
+    pub fold_best_altitude: f64,
+    #[serde(default)]
+    pub lifetime_bounces: u64,
+    #[serde(default)]
+    pub lifetime_prestiges: u32,
+    #[serde(default)]
+    pub daily_streak: u32,
+    #[serde(default)]
+    pub last_daily_claim_day: u64,
+    #[serde(default)]
+    pub daily_mastery_stacks: u32,
+    #[serde(default)]
     pub total_playtime_secs: f64,
     #[serde(default)]
     pub last_saved_unix_secs: u64,
@@ -118,9 +132,27 @@ impl SaveData {
         self.run_best_altitude = sanitize_non_negative_f64(self.run_best_altitude);
         self.best_altitude =
             sanitize_non_negative_f64(self.best_altitude).max(self.run_best_altitude);
+        self.fold_best_altitude = sanitize_non_negative_f64(self.fold_best_altitude);
+        if self.fold_best_altitude == 0.0 {
+            self.fold_best_altitude = if self.cosmic_fold_count == 0 {
+                self.best_altitude
+            } else {
+                self.run_best_altitude
+            };
+        }
+        self.fold_best_altitude = self.fold_best_altitude.max(self.run_best_altitude);
+        self.lifetime_bounces = self.lifetime_bounces.max(self.total_bounces);
+        self.lifetime_prestiges = self.lifetime_prestiges.max(self.prestige_count);
         self.best_meteor_mult = sanitize_non_negative_f64(self.best_meteor_mult).max(1.0);
         self.overdrive_remaining_secs = sanitize_non_negative_f64(self.overdrive_remaining_secs)
             .min(crate::research::MAX_OVERDRIVE_SECS);
+        self.harmonic_surge_remaining_secs =
+            sanitize_non_negative_f64(self.harmonic_surge_remaining_secs)
+                .min(crate::research::MAX_HARMONIC_SURGE_SECS);
+        self.daily_streak = self.daily_streak.min(7);
+        self.daily_mastery_stacks = self
+            .daily_mastery_stacks
+            .min(crate::research::MAX_DAILY_MASTERY_STACKS);
         self.total_playtime_secs = sanitize_non_negative_f64(self.total_playtime_secs);
         self.last_eps_snapshot = sanitize_non_negative_f64(self.last_eps_snapshot);
         self.auto_buyer = self.auto_buyer.min(1);

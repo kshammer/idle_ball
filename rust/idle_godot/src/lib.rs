@@ -41,6 +41,8 @@ impl IdleSim {
         let peaks: Array<VarDictionary> = output.peaks.iter().map(peak_to_dict).collect();
         let auto_pulses: Array<VarDictionary> =
             output.auto_pulses.iter().map(pulse_to_dict).collect();
+        let triggered_pulses: Array<VarDictionary> =
+            output.triggered_pulses.iter().map(pulse_to_dict).collect();
         let zone_unlocks: Array<VarDictionary> = output
             .zone_unlocks
             .iter()
@@ -67,6 +69,7 @@ impl IdleSim {
             "landings" => &landings,
             "peaks" => &peaks,
             "auto_pulses" => &auto_pulses,
+            "triggered_pulses" => &triggered_pulses,
             "zone_unlocks" => &zone_unlocks,
             "rings" => &rings,
             "milestones" => &milestones,
@@ -163,6 +166,8 @@ impl IdleSim {
 
         let (cosmic_ev, cosmic_rem) = self.sim.current_cosmic_event();
         let od_secs = self.sim.overdrive_remaining_secs();
+        let surge_secs = self.sim.harmonic_surge_remaining_secs();
+        let comet = self.sim.active_comet();
         let next_goal = self.sim.next_goal_text();
         let active_ch = self.sim.active_challenge();
         let active_ch_target_fmt =
@@ -186,6 +191,7 @@ impl IdleSim {
             "eps_formatted" => format_rate(energy_per_sec).as_str(),
             "drone_eps" => self.sim.drone_eps(),
             "total_bounces" => i64::try_from(self.sim.total_bounces()).unwrap_or(i64::MAX),
+            "lifetime_bounces" => i64::try_from(self.sim.lifetime_bounces()).unwrap_or(i64::MAX),
             "chamber_mode" => chamber_mode,
             "altitude" => orb.altitude,
             "altitude_formatted" => format_altitude(orb.altitude).as_str(),
@@ -202,6 +208,7 @@ impl IdleSim {
             "trampoline_flex" => f64::from(self.sim.trampoline_flex()),
             "trampoline_contact" => f64::from(orb.trampoline_contact),
             "trampoline_perfect_window" => self.sim.trampoline_perfect_window(),
+            "trampoline_impact_eta" => f64::from(self.sim.impact_eta_secs()),
             "squash_x" => f64::from(orb.squash_x),
             "rocket_burn_remaining" => f64::from(orb.rocket_burn_remaining),
             "rocket_burn_duration" => f64::from(orb.rocket_burn_duration),
@@ -222,6 +229,19 @@ impl IdleSim {
             "overdrive_remaining_secs" => od_secs,
             "overdrive_active" => od_secs > 0.0,
             "overdrive_formatted" => format_duration_secs(od_secs.ceil() as u64).as_str(),
+            "harmonic_surge_remaining_secs" => surge_secs,
+            "harmonic_surge_active" => surge_secs > 0.0,
+            "harmonic_surge_formatted" => format_duration_secs(surge_secs.ceil() as u64).as_str(),
+            "comet_active" => comet.is_some(),
+            "comet_id" => comet.map_or(0_i64, |c| c.id as i64),
+            "comet_reward_key" => comet.map_or("", |c| c.reward.as_key()),
+            "comet_progress" => comet.map_or(0.0_f64, |c| f64::from(c.progress)),
+            "comet_y_frac" => comet.map_or(0.3_f64, |c| f64::from(c.y_frac)),
+            "comet_left_to_right" => comet.is_some_and(|c| c.left_to_right),
+            "daily_streak" => i64::from(self.sim.daily_streak()),
+            "daily_mastery_stacks" => i64::from(self.sim.daily_mastery_stacks()),
+            "daily_mastery_multiplier" => self.sim.daily_mastery_multiplier(),
+            "can_claim_daily_reward" => self.sim.can_claim_daily_reward_at_clock(),
             "next_goal_text" => next_goal.as_str(),
             "active_research_count" => self.sim.active_research_count() as i64,
             "max_research_slots" => self.sim.max_research_slots() as i64,
@@ -238,6 +258,8 @@ impl IdleSim {
             "affordable_count" => i64::from(self.sim.affordable_upgrade_count()),
             "run_best_altitude" => self.sim.run_best_altitude(),
             "run_best_altitude_formatted" => format_altitude(self.sim.run_best_altitude()).as_str(),
+            "fold_best_altitude" => self.sim.fold_best_altitude(),
+            "fold_best_altitude_formatted" => format_altitude(self.sim.fold_best_altitude()).as_str(),
             "zone_index" => zone.index as i64,
             "zone_name" => zone.name,
             "zone_multiplier" => zone.multiplier,
@@ -249,11 +271,14 @@ impl IdleSim {
             "starlight_shards" => self.sim.starlight_shards() as i64,
             "starlight_shards_formatted" => format_number(self.sim.starlight_shards() as f64).as_str(),
             "prestige_count" => i64::from(self.sim.prestige_count()),
+            "lifetime_prestiges" => i64::from(self.sim.lifetime_prestiges()),
             "can_prestige" => self.sim.can_prestige(),
             "pending_prestige_shards" => self.sim.pending_prestige_shards() as i64,
             "pending_prestige_shards_formatted" => format_number(self.sim.pending_prestige_shards() as f64).as_str(),
             "prestige_min_altitude" => idle_core::PRESTIGE_MIN_ALTITUDE,
             "affordable_prestige_count" => i64::from(self.sim.affordable_prestige_count()),
+            "affordable_research_count" => i64::from(self.sim.affordable_research_count()),
+            "affordable_void_relic_count" => i64::from(self.sim.affordable_void_relic_count()),
             "can_cosmic_fold" => self.sim.can_cosmic_fold(),
             "pending_void_prisms" => self.sim.pending_void_prisms() as i64,
             "pending_void_prisms_formatted" => format_number(self.sim.pending_void_prisms() as f64).as_str(),
@@ -277,9 +302,12 @@ impl IdleSim {
             "total_store_notifications" => i64::from(
                 self.sim.affordable_upgrade_count()
                     + self.sim.affordable_prestige_count()
+                    + self.sim.affordable_void_relic_count()
+                    + self.sim.affordable_research_count()
                     + u32::from(self.sim.can_prestige())
                     + u32::from(self.sim.can_cosmic_fold())
-                    + u32::from(self.sim.can_build_astral_beacon()),
+                    + u32::from(self.sim.can_build_astral_beacon())
+                    + u32::from(self.sim.can_claim_daily_reward_at_clock()),
             ),
         }
     }
@@ -356,6 +384,64 @@ impl IdleSim {
             .iter()
             .map(research_view_to_dict)
             .collect()
+    }
+
+    /// Collects the active Starlight Comet (if present) without spending Pulse Charge.
+    #[func]
+    pub fn collect_comet(&mut self) -> VarDictionary {
+        match self.sim.collect_comet() {
+            Some(ev) => vdict! {
+                "collected" => true,
+                "reward_key" => ev.reward.as_key(),
+                "energy_gained" => ev.energy_gained,
+                "surge_secs_added" => ev.surge_secs_added,
+                "research_secs_reduced" => ev.research_secs_reduced as i64,
+                "label" => ev.label.as_str(),
+            },
+            None => vdict! {
+                "collected" => false,
+                "reward_key" => "",
+                "energy_gained" => 0.0_f64,
+                "surge_secs_added" => 0.0_f64,
+                "research_secs_reduced" => 0_i64,
+                "label" => "",
+            },
+        }
+    }
+
+    /// Returns the 7-day Daily Resonance check-in streak status for `now_unix_secs`.
+    #[func]
+    pub fn get_daily_status(&self, now_unix_secs: i64) -> VarDictionary {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        let st = self.sim.daily_status(ts);
+        vdict! {
+            "streak_day" => i64::from(st.streak_day),
+            "next_day" => i64::from(st.next_day),
+            "can_claim" => st.can_claim,
+            "seconds_until_next" => st.seconds_until_next as i64,
+            "next_formatted" => st.next_formatted.as_str(),
+            "mastery_stacks" => i64::from(st.mastery_stacks),
+            "max_mastery_stacks" => i64::from(st.max_mastery_stacks),
+            "mastery_bonus_pct" => i64::from(st.mastery_bonus_pct),
+            "next_reward_preview" => st.next_reward_preview.as_str(),
+        }
+    }
+
+    /// Claims today's Daily Resonance check-in gift if available.
+    #[func]
+    pub fn claim_daily_reward(&mut self, now_unix_secs: i64) -> VarDictionary {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        let rep = self.sim.claim_daily_reward(ts);
+        vdict! {
+            "claimed" => rep.claimed,
+            "day_number" => i64::from(rep.day_number),
+            "energy_gained" => rep.energy_gained,
+            "energy_formatted" => format_number(rep.energy_gained).as_str(),
+            "overdrive_secs_added" => rep.overdrive_secs_added,
+            "shards_gained" => rep.shards_gained as i64,
+            "mastery_stacks_after" => i64::from(rep.mastery_stacks_after),
+            "summary" => rep.summary.as_str(),
+        }
     }
 
     /// Activates or extends `+50% Overdrive Energy` boost (e.g. 7200s = 2h).

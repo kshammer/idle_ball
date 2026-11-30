@@ -19,7 +19,9 @@ pub const GRAVITY_SCALE_EXPONENT: f64 = 0.70;
 /// Duration (seconds) of the coupled harmonic trampoline compression-and-launch contact (~4 frames at 60fps).
 pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
 /// Post-release grace window (seconds) where tapping right off the trampoline still scores a Perfect Bounce.
-pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.095;
+pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.140;
+/// Pre-impact input buffer window (seconds) where tapping just before trampoline touchdown arms an automatic Perfect Bounce.
+pub const PERFECT_PRE_IMPACT_BUFFER_SEC: f32 = 0.085;
 
 /// Altitudes (meters) of calm floating Sky Rings that refill Charge and award burst Energy per arc.
 pub const SKY_RING_ALTITUDES: [f64; 16] = [
@@ -224,6 +226,7 @@ pub struct StepOutput {
     pub landings: Vec<LandingEvent>,
     pub peaks: Vec<PeakEvent>,
     pub auto_pulses: Vec<PulseEvent>,
+    pub triggered_pulses: Vec<PulseEvent>,
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
     pub rings: Vec<RingCollectEvent>,
     pub milestones: Vec<MilestoneUnlockEvent>,

@@ -1,4 +1,5 @@
-//! Real-time wall-clock Research Lab projects, 2-hour rotating Cosmic Events, and Overdrive boost.
+//! Real-time wall-clock Research Lab projects, 2-hour rotating Cosmic Events, Overdrive boost,
+//! Starlight Comets & Harmonic Surge, and Daily Resonance Check-In Streak.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,16 @@ pub const COSMIC_EVENT_WINDOW_SECS: u64 = 7_200;
 pub const MAX_OVERDRIVE_SECS: f64 = 8.0 * 3600.0;
 /// Energy multiplier while Overdrive boost is active.
 pub const OVERDRIVE_ENERGY_MULT: f64 = 1.50;
+/// Energy multiplier while Harmonic Surge (from a Starlight Comet) is active.
+pub const HARMONIC_SURGE_MULT: f64 = 2.0;
+/// Maximum stackable Harmonic Surge duration (2 minutes).
+pub const MAX_HARMONIC_SURGE_SECS: f64 = 120.0;
+/// Travel duration (seconds) of a Starlight Comet gliding across the upper sky.
+pub const COMET_DURATION_SECS: f32 = 9.5;
+/// Seconds per UTC calendar day for Daily Resonance check-ins.
+pub const SECONDS_PER_DAY: u64 = 86_400;
+/// Maximum permanent Daily Resonance Mastery stacks (`+10%` Energy each -> up to `+100%` / `2.0x`).
+pub const MAX_DAILY_MASTERY_STACKS: u32 = 10;
 
 /// Permanent real-time Research Lab projects that complete in wall-clock time (even offline).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -295,6 +306,112 @@ impl CosmicEventId {
             CosmicEventId::HarmonicTide => 1.40,
             _ => 1.0,
         }
+    }
+}
+
+/// Reward type carried by a passing Starlight Comet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CometRewardKind {
+    StarlightCache,
+    HarmonicSurge,
+    ChronoSpark,
+}
+
+impl CometRewardKind {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            CometRewardKind::StarlightCache => "starlight_cache",
+            CometRewardKind::HarmonicSurge => "harmonic_surge",
+            CometRewardKind::ChronoSpark => "chrono_spark",
+        }
+    }
+}
+
+/// Active Starlight Comet gliding across the playfield sky.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CometState {
+    pub id: u64,
+    pub reward: CometRewardKind,
+    pub elapsed: f32,
+    pub duration: f32,
+    pub y_frac: f32,
+    pub left_to_right: bool,
+}
+
+impl CometState {
+    pub fn progress(self) -> f32 {
+        (self.elapsed / self.duration.max(0.1)).clamp(0.0, 1.0)
+    }
+
+    pub fn view(self) -> CometView {
+        CometView {
+            active: true,
+            id: self.id,
+            reward: self.reward,
+            progress: self.progress(),
+            y_frac: self.y_frac,
+            left_to_right: self.left_to_right,
+        }
+    }
+}
+
+/// Read-only UI snapshot of the active Starlight Comet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CometView {
+    pub active: bool,
+    pub id: u64,
+    pub reward: CometRewardKind,
+    pub progress: f32,
+    pub y_frac: f32,
+    pub left_to_right: bool,
+}
+
+/// Event emitted when the player taps and collects an active Starlight Comet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CometCollectEvent {
+    pub reward: CometRewardKind,
+    pub energy_gained: f64,
+    pub surge_secs_added: f64,
+    pub research_secs_reduced: u64,
+    pub label: String,
+}
+
+/// Report returned by claiming a Daily Resonance check-in reward.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DailyRewardReport {
+    pub claimed: bool,
+    pub day_number: u32,
+    pub energy_gained: f64,
+    pub overdrive_secs_added: f64,
+    pub shards_gained: u64,
+    pub mastery_stacks_after: u32,
+    pub summary: String,
+}
+
+/// Read-only UI snapshot of the 7-day Daily Resonance Check-In Streak.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DailyStatusView {
+    pub streak_day: u32,
+    pub next_day: u32,
+    pub can_claim: bool,
+    pub seconds_until_next: u64,
+    pub next_formatted: String,
+    pub mastery_stacks: u32,
+    pub max_mastery_stacks: u32,
+    pub mastery_bonus_pct: u32,
+    pub next_reward_preview: String,
+}
+
+/// Human-readable preview of a given Daily Resonance day (`1..=7`).
+pub fn daily_reward_preview(day: u32) -> &'static str {
+    match day {
+        1 => "+20m Energy • +1h Overdrive",
+        2 => "+30m Energy • +1.5h Overdrive",
+        3 => "+45m Energy • +2h Overdrive • +2 ★ Shards",
+        4 => "+1h Energy • +2h Overdrive",
+        5 => "+1.5h Energy • +3h Overdrive • +3 ★ Shards",
+        6 => "+1.5h Energy • +3h Overdrive • +4 ★ Shards",
+        _ => "+2h Energy • +4h Overdrive • +10% Permanent Mastery",
     }
 }
 

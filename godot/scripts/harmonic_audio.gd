@@ -240,6 +240,16 @@ func play_rocket_ignite(is_stage_two: bool) -> void:
 		_spawn_voice(164.81, 0.11, 0.46, 5.0, 0.16, 0.0, 0.025, 293.66)
 
 
+func play_comet_chime() -> void:
+	if _muted:
+		return
+	# 4-note ascending dreamy Cmaj9 harp arpeggio (C5 - E5 - B5 - D6)
+	_spawn_voice(523.25, 0.13, 0.56, 5.4, 0.14, 0.000, 0.008)
+	_spawn_voice(659.25, 0.12, 0.60, 5.2, 0.14, 0.045, 0.008)
+	_spawn_voice(987.77, 0.11, 0.66, 4.8, 0.12, 0.090, 0.010)
+	_spawn_voice(1174.66, 0.10, 0.74, 4.4, 0.10, 0.135, 0.010)
+
+
 func play_prestige_chord() -> void:
 	if _muted:
 		return

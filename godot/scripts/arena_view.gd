@@ -2,6 +2,7 @@ class_name ArenaView
 extends Control
 
 signal playfield_tapped()
+signal comet_tapped()
 
 const PLAYFIELD_PAD_X := 16.0
 const PLAYFIELD_PAD_Y := 10.0
@@ -40,6 +41,7 @@ var _trampoline_level: int = 0
 var _trampoline_flex: float = 0.0
 var _trampoline_contact: float = 0.0
 var _trampoline_perfect_window: bool = false
+var _trampoline_impact_eta: float = -1.0
 var _squash_x: float = 1.0
 var _rocket_burn_remaining: float = 0.0
 var _rocket_burn_duration: float = 0.0
@@ -49,6 +51,14 @@ var _meteor_intensity: float = 0.0
 var _booster_rocket_level: int = 0
 var _orbital_drones_level: int = 0
 var _echo_orb_level: int = 0
+var _comet_active: bool = false
+var _comet_progress: float = 0.0
+var _comet_y_frac: float = 0.30
+var _comet_left_to_right: bool = true
+var _comet_reward_key: String = ""
+var _comet_screen_pos: Vector2 = Vector2(-999.0, -999.0)
+var _active_challenge_name: String = ""
+var _active_challenge_target_text: String = ""
 var _sky_rings: Array = []
 
 # World-anchored effects
@@ -56,6 +66,7 @@ var _trail_alts: Array[Dictionary] = []
 var _thruster_rings: Array[Dictionary] = []
 var _landing_ripples: Array[Dictionary] = []
 var _ring_bursts: Array[Dictionary] = []
+var _comet_bursts: Array[Dictionary] = []
 var _peak_banners: Array[Dictionary] = []
 var _popups: Array[Dictionary] = []
 var _toast_queue: Array[Dictionary] = []
@@ -148,8 +159,16 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_tap:
 		return
 
-	if not get_playfield_rect().has_point(tap_pos):
+	var rect := get_playfield_rect()
+	if not rect.has_point(tap_pos):
 		return
+
+	if _comet_active:
+		_comet_screen_pos = _compute_comet_pos(rect, _comet_progress)
+		if tap_pos.distance_to(_comet_screen_pos) <= 56.0:
+			comet_tapped.emit()
+			accept_event()
+			return
 
 	_has_tapped = true
 	playfield_tapped.emit()
@@ -176,6 +195,7 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_trampoline_flex = float(hud.get("trampoline_flex", 0.0))
 		_trampoline_contact = float(hud.get("trampoline_contact", 0.0))
 		_trampoline_perfect_window = bool(hud.get("trampoline_perfect_window", false))
+		_trampoline_impact_eta = float(hud.get("trampoline_impact_eta", -1.0))
 		_squash_x = float(hud.get("squash_x", 1.0))
 		_rocket_burn_remaining = float(hud.get("rocket_burn_remaining", 0.0))
 		_rocket_burn_duration = float(hud.get("rocket_burn_duration", 0.0))
@@ -185,6 +205,15 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 		_orbital_drones_level = int(hud.get("orbital_drones_level", 0))
 		_echo_orb_level = int(hud.get("echo_orb_level", 0))
+		_comet_active = bool(hud.get("comet_active", false))
+		_comet_progress = clampf(float(hud.get("comet_progress", 0.0)), 0.0, 1.0)
+		_comet_y_frac = clampf(float(hud.get("comet_y_frac", 0.30)), 0.12, 0.56)
+		_comet_left_to_right = bool(hud.get("comet_left_to_right", true))
+		_comet_reward_key = String(hud.get("comet_reward_key", ""))
+		_active_challenge_name = String(hud.get("active_challenge_name", ""))
+		_active_challenge_target_text = String(hud.get("active_challenge_target_formatted", ""))
+		if _comet_active:
+			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
 	if dt > 0.0:
 		# Single-state smooth tracking camera: _view_span_m is locked deterministically to
@@ -235,6 +264,10 @@ func add_pulse(pulse: Dictionary) -> void:
 	var is_auto := bool(pulse.get("is_auto", false))
 	if not is_auto:
 		_has_tapped = true
+
+	# Pre-impact buffer arm returns succeeded=true with energy_gained=0.0; wait for impact pulse
+	if float(pulse.get("energy_gained", 0.0)) <= 0.0:
+		return
 
 	var alt := float(pulse.get("altitude", _altitude))
 	if _thruster_rings.size() >= MAX_THRUSTER_RINGS:
@@ -360,6 +393,35 @@ func add_challenge_completions(items: Array) -> void:
 		)
 
 
+func add_comet_collect(ev: Dictionary) -> void:
+	if not bool(ev.get("collected", false)):
+		return
+	var rect := get_playfield_rect()
+	var pos := _comet_screen_pos
+	if not rect.has_point(pos):
+		pos = Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.30)
+	_comet_bursts.append({
+		"pos": pos,
+		"age": 0.0,
+		"duration": 0.75,
+	})
+	if _comet_bursts.size() > 6:
+		_comet_bursts.pop_front()
+	var label := String(ev.get("label", "★ COMET"))
+	var reward_key := String(ev.get("reward_key", ""))
+	var col := Color(0.98, 0.86, 0.52, 1.0)
+	if reward_key == "harmonic_surge":
+		col = Color(0.56, 0.96, 0.96, 1.0)
+	elif reward_key == "chrono_spark":
+		col = Color(0.84, 0.72, 1.0, 1.0)
+	_spawn_screen_popup(pos, label, col, 1.25, 1.18)
+
+
+func add_daily_claim_toast(summary: String) -> void:
+	if not summary.is_empty():
+		_enqueue_toast("★ " + summary.to_upper(), Color(0.98, 0.86, 0.54, 1.0))
+
+
 func _enqueue_toast(text: String, accent: Color) -> void:
 	var item := {
 		"text": text,
@@ -378,12 +440,14 @@ func clear_effects() -> void:
 	_thruster_rings.clear()
 	_landing_ripples.clear()
 	_ring_bursts.clear()
+	_comet_bursts.clear()
 	_peak_banners.clear()
 	_popups.clear()
 	_toast_queue.clear()
 	_zone_toast.clear()
 	_trampoline_contact = 0.0
 	_trampoline_perfect_window = false
+	_trampoline_impact_eta = -1.0
 	_squash_x = 1.0
 	_rocket_burn_remaining = 0.0
 	_rocket_burn_duration = 0.0
@@ -402,7 +466,7 @@ func clear_effects() -> void:
 
 
 func _advance_effects(dt: float) -> void:
-	for arr in [_thruster_rings, _landing_ripples, _ring_bursts, _peak_banners, _popups]:
+	for arr in [_thruster_rings, _landing_ripples, _ring_bursts, _comet_bursts, _peak_banners, _popups]:
 		for i in range(arr.size() - 1, -1, -1):
 			var item: Dictionary = arr[i]
 			item["age"] = float(item["age"]) + dt
@@ -434,6 +498,27 @@ func _spawn_popup(
 		"age": 0.0,
 		"duration": duration,
 		"x_offset": x_offset,
+		"scale": scale,
+	})
+
+
+func _spawn_screen_popup(
+	screen_pos: Vector2,
+	text: String,
+	color: Color,
+	duration: float,
+	scale: float
+) -> void:
+	if _popups.size() >= MAX_POPUPS:
+		_popups.pop_front()
+	_popups.append({
+		"altitude": 0.0,
+		"fixed_screen_pos": screen_pos,
+		"text": text,
+		"color": color,
+		"age": 0.0,
+		"duration": duration,
+		"x_offset": 0.0,
 		"scale": scale,
 	})
 
@@ -506,7 +591,7 @@ func _format_ruler_alt(meters: float) -> String:
 	if meters >= 1.0e12:
 		return "%.1fTm" % (meters / 1.0e12)
 	if meters >= 1.0e9:
-		return "%.1fBm" % (meters / 1.0e9)
+		return "%.1fGm" % (meters / 1.0e9)
 	if meters >= 1.0e6:
 		return "%.1fMm" % (meters / 1.0e6)
 	if meters >= 1000.0:
@@ -544,9 +629,14 @@ func _draw() -> void:
 			_draw_floor_bar(rect, ground_y)
 		else:
 			_draw_vapor_trampoline(rect, ground_y, orb_bottom_y)
+			if _trampoline_impact_eta >= 0.0 and _trampoline_impact_eta <= 0.45:
+				_draw_perfect_timing_ring(Vector2(cx, ground_y - orb_r), orb_r)
 
 	# 4. Landing double neon ripples at altitude = 0.0
 	_draw_landing_ripples(rect, cx, min_dim)
+
+	# 4b. Starlight Comet collectible & starbursts in upper sky
+	_draw_starlight_comet(rect)
 
 	# 5. World-anchored expanding thruster rings
 	_draw_thruster_rings(rect, cx, orb_r, min_dim)
@@ -570,12 +660,13 @@ func _draw() -> void:
 	if _orbital_drones_level >= 1:
 		_draw_orbital_drones(orb_center, orb_r)
 
-	# 8. Peak Apex Banners, Floating +Energy Popups, & Sky Zone Milestone Toast
+	# 8. Peak Apex Banners, Floating +Energy Popups, Active Challenge Pill, & Sky Zone Milestone Toast
 	if font != null:
 		_draw_peak_banners(rect, cx, orb_r, font, min_dim)
 		_draw_popups(rect, cx, orb_r, font, min_dim)
 		_draw_tap_prompt(orb_center, orb_r * sy, font, min_dim)
 		_draw_zone_toast(rect, font, min_dim)
+		_draw_active_challenge_pill(rect, font, min_dim)
 
 	# 9. Sleek Vaporwave Pulse Charge Bar
 	_draw_charge_bar(rect, font, min_dim)
@@ -860,6 +951,97 @@ func _draw_echo_orb(rect: Rect2, cx: float, orb_r: float) -> void:
 	draw_arc(echo_center, echo_r * 1.05, 0.0, TAU, 28, Color(0.96, 0.84, 0.62, 0.42), 1.4, true)
 
 
+func _compute_comet_pos(rect: Rect2, t_raw: float) -> Vector2:
+	var t := clampf(t_raw, 0.0, 1.0)
+	var start_x := (rect.position.x - 24.0) if _comet_left_to_right else (rect.end.x + 24.0)
+	var end_x := (rect.end.x + 24.0) if _comet_left_to_right else (rect.position.x - 24.0)
+	var x := lerpf(start_x, end_x, t)
+	var y := rect.position.y + rect.size.y * _comet_y_frac + sin(t * PI) * -18.0
+	return Vector2(x, y)
+
+
+func _draw_perfect_timing_ring(target_center: Vector2, orb_r: float) -> void:
+	var frac := clampf(1.0 - (_trampoline_impact_eta / 0.45), 0.0, 1.0)
+	var ring_r := lerpf(orb_r * 2.6, orb_r * 1.05, frac)
+	var ring_alpha := lerpf(0.0, 0.55, frac)
+	if ring_alpha <= 0.01:
+		return
+	draw_arc(target_center, ring_r, 0.0, TAU, 44, Color(0.98, 0.84, 0.50, ring_alpha), 2.4, true)
+	draw_arc(target_center, orb_r * 1.05, 0.0, TAU, 36, Color(0.98, 0.88, 0.62, ring_alpha * 0.34), 1.3, true)
+
+
+func _draw_starlight_comet(rect: Rect2) -> void:
+	if _comet_active:
+		var head := _compute_comet_pos(rect, _comet_progress)
+		_comet_screen_pos = head
+		var edge_fade := smoothstep(0.0, 0.06, _comet_progress) * (1.0 - smoothstep(0.94, 1.0, _comet_progress))
+		if edge_fade > 0.01:
+			# Smooth tapered curved pastel lavender-gold tail
+			var tail_steps := 12
+			var prev_pt := head
+			for i in range(1, tail_steps + 1):
+				var frac := float(i) / float(tail_steps)
+				var sample_t := clampf(_comet_progress - frac * 0.14, 0.0, 1.0)
+				var pt := _compute_comet_pos(rect, sample_t)
+				var alpha := (1.0 - frac) * (1.0 - frac) * 0.58 * edge_fade
+				var width := lerpf(7.5, 1.4, frac)
+				var col := Color(0.98, 0.86, 0.56, alpha).lerp(Color(0.76, 0.64, 0.98, alpha), frac)
+				draw_line(prev_pt, pt, col, width, true)
+				prev_pt = pt
+
+			# Soft pastel halo & 4-point star core
+			draw_circle(head, 22.0, Color(0.78, 0.66, 0.98, 0.16 * edge_fade))
+			draw_circle(head, 13.0, Color(0.98, 0.86, 0.54, 0.30 * edge_fade))
+			draw_circle(head, 6.5, Color(0.99, 0.96, 0.88, 0.92 * edge_fade))
+			var star_arm := 12.5
+			draw_line(head + Vector2(-star_arm, 0.0), head + Vector2(star_arm, 0.0), Color(0.99, 0.94, 0.78, 0.86 * edge_fade), 2.0, true)
+			draw_line(head + Vector2(0.0, -star_arm), head + Vector2(0.0, star_arm), Color(0.99, 0.94, 0.78, 0.86 * edge_fade), 2.0, true)
+
+	# Pastel gold-aqua starbursts when a Starlight Comet is collected
+	for b in _comet_bursts:
+		var t := clampf(float(b["age"]) / float(b["duration"]), 0.0, 1.0)
+		var ease_t := 1.0 - pow(1.0 - t, 2.5)
+		var pos: Vector2 = b["pos"]
+		var alpha := (1.0 - t) * 0.85
+		draw_arc(pos, 10.0 + 46.0 * ease_t, 0.0, TAU, 36, Color(0.98, 0.86, 0.54, alpha * 0.72), 2.4, true)
+		draw_arc(pos, 6.0 + 30.0 * ease_t, 0.0, TAU, 28, Color(0.52, 0.92, 0.96, alpha * 0.64), 1.8, true)
+		for k in range(8):
+			var ang := float(k) * (TAU / 8.0) + 0.25
+			var r0 := 8.0 + 18.0 * ease_t
+			var r1 := 16.0 + 44.0 * ease_t
+			var ray_col := Color(0.99, 0.88, 0.56, alpha) if (k % 2 == 0) else Color(0.56, 0.94, 0.96, alpha)
+			draw_line(pos + Vector2(cos(ang), sin(ang)) * r0, pos + Vector2(cos(ang), sin(ang)) * r1, ray_col, 2.2, true)
+
+
+func _draw_active_challenge_pill(rect: Rect2, font: Font, min_dim: float) -> void:
+	if _active_challenge_name.is_empty():
+		return
+	var text := "◆ TRIAL: %s  (%s / %s)" % [
+		_active_challenge_name.to_upper(),
+		_run_best_altitude_text,
+		_active_challenge_target_text,
+	]
+	var font_sz := clampi(int(round(min_dim * 0.021)), 13, 17)
+	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
+	var pill_w := minf(rect.size.x - 28.0, tw + 36.0)
+	var pill_h := float(font_sz) + 18.0
+	var top_offset := 72.0 if not _zone_toast.is_empty() else 18.0
+	var pill_rect := Rect2(
+		rect.position.x + (rect.size.x - pill_w) * 0.5,
+		rect.position.y + top_offset,
+		pill_w,
+		pill_h
+	)
+	_toast_style.bg_color = Color(0.09, 0.14, 0.22, 0.82)
+	_toast_style.border_color = Color(0.54, 0.92, 0.80, 0.78)
+	draw_style_box(_toast_style, pill_rect)
+	var text_pos := Vector2(
+		pill_rect.position.x + (pill_rect.size.x - tw) * 0.5,
+		pill_rect.position.y + pill_rect.size.y * 0.5 + float(font_sz) * 0.35
+	)
+	draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0.86, 0.99, 0.94, 0.96))
+
+
 func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
 	for r in _landing_ripples:
 		var t := clampf(float(r["age"]) / float(r["duration"]), 0.0, 1.0)
@@ -1106,15 +1288,23 @@ func _draw_popups(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: flo
 	for p in _popups:
 		var t := clampf(float(p["age"]) / float(p["duration"]), 0.0, 1.0)
 		var alpha := 1.0 - pow(t, 1.6)
-		var alt := float(p["altitude"])
 		var scale := float(p["scale"])
 		var font_sz := int(round(float(base_sz) * scale))
 		var text := String(p["text"])
 		var col: Color = p["color"]
-		var lift := rect.size.y * 0.055 * t
-		var pos_y := _alt_to_y(rect, alt) - orb_r * 1.15 - lift
 		var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
-		var draw_pos := Vector2(cx + float(p["x_offset"]) - tw * 0.5, pos_y)
+		var draw_pos: Vector2
+		if p.has("fixed_screen_pos"):
+			var fpos: Vector2 = p["fixed_screen_pos"]
+			draw_pos = Vector2(
+				clampf(fpos.x - tw * 0.5, rect.position.x + 12.0, rect.end.x - tw - 12.0),
+				fpos.y - 16.0 - 38.0 * t
+			)
+		else:
+			var alt := float(p["altitude"])
+			var lift := rect.size.y * 0.055 * t
+			var pos_y := _alt_to_y(rect, alt) - orb_r * 1.15 - lift
+			draw_pos = Vector2(cx + float(p["x_offset"]) - tw * 0.5, pos_y)
 
 		draw_string(font, draw_pos + Vector2(0.0, 1.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(0.05, 0.01, 0.14, alpha * 0.72))
 		draw_string(font, draw_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_sz, Color(col.r, col.g, col.b, alpha))

@@ -7,6 +7,7 @@ signal auto_buyer_toggled(enabled: bool)
 signal flight_core_selected(core_key: String)
 signal research_requested(key: String)
 signal overdrive_requested()
+signal daily_claim_requested()
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
 signal cosmic_fold_requested()
@@ -18,7 +19,9 @@ signal closed()
 
 var _ui_built: bool = false
 var _active_tab: String = "upgrades"
+var _lab_highlight: bool = false
 var _prestige_highlight: bool = false
+var _goals_highlight: bool = false
 var _bulk_mode: int = 1 # 1 = x1, 10 = x10, 0 = MAX
 var _auto_buyer_owned: bool = false
 var _auto_buyer_enabled: bool = false
@@ -38,7 +41,9 @@ var _tab_lab_active: StyleBoxFlat
 var _tab_prestige_active: StyleBoxFlat
 var _tab_milestones_active: StyleBoxFlat
 var _tab_inactive: StyleBoxFlat
+var _tab_lab_alert: StyleBoxFlat
 var _tab_prestige_alert: StyleBoxFlat
+var _tab_goals_alert: StyleBoxFlat
 
 var _upgrades_section: VBoxContainer
 var _bulk_btn_1: Button
@@ -77,6 +82,12 @@ var _void_relic_cards: Array[UpgradeCard] = []
 
 var _lab_pane: ScrollContainer
 var _lab_vbox: VBoxContainer
+var _daily_title_label: Label
+var _daily_mastery_label: Label
+var _daily_preview_label: Label
+var _daily_claim_button: Button
+var _daily_pip_styles: Array[StyleBoxFlat] = []
+var _daily_pip_labels: Array[Label] = []
 var _lab_summary_label: Label
 var _overdrive_button: Button
 var _research_rows: Array[Dictionary] = []
@@ -207,7 +218,9 @@ func _ensure_ui() -> void:
 	_tab_prestige_active = _make_box_style(Color(0.24, 0.11, 0.28, 0.94), Color(0.96, 0.78, 0.50, 0.92), 14, 8, 10)
 	_tab_milestones_active = _make_box_style(Color(0.16, 0.11, 0.32, 0.94), Color(0.76, 0.62, 0.98, 0.90), 14, 8, 10)
 	_tab_inactive = _make_box_style(Color(0.09, 0.04, 0.18, 0.76), Color(0.56, 0.36, 0.74, 0.42), 14, 8, 10)
+	_tab_lab_alert = _make_box_style(Color(0.09, 0.17, 0.24, 0.90), Color(0.50, 0.92, 0.84, 0.86), 14, 8, 10)
 	_tab_prestige_alert = _make_box_style(Color(0.18, 0.09, 0.24, 0.90), Color(0.96, 0.78, 0.50, 0.88), 14, 8, 10)
+	_tab_goals_alert = _make_box_style(Color(0.15, 0.09, 0.28, 0.90), Color(0.76, 0.62, 0.98, 0.86), 14, 8, 10)
 
 	_upgrades_tab_button = _make_tab_button("UpgradesTabButton", "UPGRADES")
 	_upgrades_tab_button.pressed.connect(func() -> void: set_tab("upgrades"))
@@ -358,6 +371,7 @@ func _ensure_ui() -> void:
 	_lab_vbox.add_theme_constant_override("separation", 12)
 	_lab_pane.add_child(_lab_vbox)
 
+	_lab_vbox.add_child(_build_daily_resonance_card())
 	_lab_vbox.add_child(_build_lab_header_card())
 
 	# PRESTIGE pane: Horizon Shift Card + Permanent Starlight UpgradeCards
@@ -422,6 +436,96 @@ func _ensure_ui() -> void:
 	_milestones_vbox.add_child(_milestones_list)
 	_refresh_bulk_styles()
 	_refresh_tab_styles()
+
+
+func _build_daily_resonance_card() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "DailyResonanceCard"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.13, 0.08, 0.24, 0.94),
+		Color(0.96, 0.80, 0.52, 0.78),
+		18,
+		20,
+		14
+	))
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	panel.add_child(vbox)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(top_row)
+
+	_daily_title_label = Label.new()
+	_daily_title_label.name = "DailyResonanceTitle"
+	_daily_title_label.text = "★ DAILY RESONANCE (DAY 1/7)"
+	_daily_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_daily_title_label.add_theme_font_size_override("font_size", 19)
+	_daily_title_label.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60, 1.0))
+	top_row.add_child(_daily_title_label)
+
+	_daily_mastery_label = Label.new()
+	_daily_mastery_label.name = "DailyMasteryLabel"
+	_daily_mastery_label.text = "MASTERY +0% (0/10)"
+	_daily_mastery_label.add_theme_font_size_override("font_size", 15)
+	_daily_mastery_label.add_theme_color_override("font_color", Color(0.54, 0.92, 0.96, 0.96))
+	top_row.add_child(_daily_mastery_label)
+
+	var pips_row := HBoxContainer.new()
+	pips_row.name = "DailyStreakPips"
+	pips_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(pips_row)
+
+	_daily_pip_styles.clear()
+	_daily_pip_labels.clear()
+	for i in range(7):
+		var pip := PanelContainer.new()
+		pip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var p_style := _make_box_style(Color(0.10, 0.05, 0.19, 0.86), Color(0.46, 0.30, 0.64, 0.48), 10, 4, 6)
+		pip.add_theme_stylebox_override("panel", p_style)
+		var lbl := Label.new()
+		lbl.text = "D%d" % (i + 1)
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_size_override("font_size", 15)
+		lbl.add_theme_color_override("font_color", Color(0.80, 0.74, 0.92, 0.84))
+		pip.add_child(lbl)
+		pips_row.add_child(pip)
+		_daily_pip_styles.append(p_style)
+		_daily_pip_labels.append(lbl)
+
+	_daily_preview_label = Label.new()
+	_daily_preview_label.name = "DailyPreviewLabel"
+	_daily_preview_label.text = "Today's Gift: +20m Energy • +1h Overdrive"
+	_daily_preview_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_daily_preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_daily_preview_label.add_theme_font_size_override("font_size", 16)
+	_daily_preview_label.add_theme_color_override("font_color", Color(0.88, 0.92, 0.99, 0.92))
+	vbox.add_child(_daily_preview_label)
+
+	_daily_claim_button = Button.new()
+	_daily_claim_button.name = "DailyClaimButton"
+	_daily_claim_button.text = "CLAIM DAY 1 GIFT ★"
+	_daily_claim_button.custom_minimum_size = Vector2(0, 50)
+	_daily_claim_button.focus_mode = Control.FOCUS_NONE
+	_daily_claim_button.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+	_daily_claim_button.add_theme_font_size_override("font_size", 18)
+	var claim_ready := _make_box_style(Color(0.30, 0.14, 0.32, 0.96), Color(0.98, 0.84, 0.52, 0.94), 14, 14, 8)
+	var claim_hover := _make_box_style(Color(0.40, 0.18, 0.42, 0.98), Color(0.99, 0.90, 0.64, 0.98), 14, 14, 8)
+	var claim_dis := _make_box_style(Color(0.10, 0.05, 0.20, 0.78), Color(0.46, 0.28, 0.60, 0.46), 14, 14, 8)
+	_daily_claim_button.add_theme_stylebox_override("normal", claim_ready)
+	_daily_claim_button.add_theme_stylebox_override("hover", claim_hover)
+	_daily_claim_button.add_theme_stylebox_override("pressed", claim_ready)
+	_daily_claim_button.add_theme_stylebox_override("disabled", claim_dis)
+	_daily_claim_button.add_theme_color_override("font_color", Color(0.99, 0.95, 0.82, 1.0))
+	_daily_claim_button.add_theme_color_override("font_disabled_color", Color(0.72, 0.66, 0.84, 0.80))
+	_daily_claim_button.pressed.connect(func() -> void:
+		if not _daily_claim_button.disabled:
+			daily_claim_requested.emit()
+	)
+	vbox.add_child(_daily_claim_button)
+
+	return panel
 
 
 func _build_lab_header_card() -> PanelContainer:
@@ -649,14 +753,14 @@ func _build_horizon_shift_card() -> PanelContainer:
 
 	_prestige_status_label = Label.new()
 	_prestige_status_label.name = "PrestigeStatusLabel"
-	_prestige_status_label.text = "Run Peak: 0.0m / 500m"
+	_prestige_status_label.text = "Run Peak: 0.0m / 2.5km"
 	_prestige_status_label.add_theme_font_size_override("font_size", 19)
 	_prestige_status_label.add_theme_color_override("font_color", Color(0.50, 0.88, 0.94, 0.96))
 	vbox.add_child(_prestige_status_label)
 
 	_prestige_button = Button.new()
 	_prestige_button.name = "PrestigeButton"
-	_prestige_button.text = "REACH 500m TO SHIFT"
+	_prestige_button.text = "REACH 2.5km TO SHIFT"
 	_prestige_button.custom_minimum_size = Vector2(0, 60)
 	_prestige_button.focus_mode = Control.FOCUS_NONE
 	_prestige_button.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
@@ -1221,10 +1325,13 @@ func _refresh_tab_styles() -> void:
 	_upgrades_tab_button.add_theme_stylebox_override("pressed", _tab_upgrades_active)
 	_upgrades_tab_button.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0) if is_up else Color(0.76, 0.70, 0.88, 0.84))
 
-	_lab_tab_button.add_theme_stylebox_override("normal", _tab_lab_active if is_lab else _tab_inactive)
+	_lab_tab_button.text = "LAB ★" if _lab_highlight else "LAB"
+	var l_normal := _tab_lab_active if is_lab else (_tab_lab_alert if _lab_highlight else _tab_inactive)
+	_lab_tab_button.add_theme_stylebox_override("normal", l_normal)
 	_lab_tab_button.add_theme_stylebox_override("hover", _tab_lab_active)
 	_lab_tab_button.add_theme_stylebox_override("pressed", _tab_lab_active)
-	_lab_tab_button.add_theme_color_override("font_color", Color(0.90, 1.0, 0.98, 1.0) if is_lab else Color(0.76, 0.70, 0.88, 0.84))
+	var l_col := Color(0.90, 1.0, 0.98, 1.0) if (is_lab or _lab_highlight) else Color(0.76, 0.70, 0.88, 0.84)
+	_lab_tab_button.add_theme_color_override("font_color", l_col)
 
 	_prestige_tab_button.text = "PRESTIGE ★" if _prestige_highlight else "PRESTIGE"
 	var p_normal := _tab_prestige_active if is_pr else (_tab_prestige_alert if _prestige_highlight else _tab_inactive)
@@ -1234,10 +1341,13 @@ func _refresh_tab_styles() -> void:
 	var p_col := Color(0.99, 0.90, 0.66, 1.0) if (is_pr or _prestige_highlight) else Color(0.76, 0.70, 0.88, 0.84)
 	_prestige_tab_button.add_theme_color_override("font_color", p_col)
 
-	_milestones_tab_button.add_theme_stylebox_override("normal", _tab_milestones_active if is_ms else _tab_inactive)
+	_milestones_tab_button.text = "GOALS ★" if _goals_highlight else "GOALS"
+	var g_normal := _tab_milestones_active if is_ms else (_tab_goals_alert if _goals_highlight else _tab_inactive)
+	_milestones_tab_button.add_theme_stylebox_override("normal", g_normal)
 	_milestones_tab_button.add_theme_stylebox_override("hover", _tab_milestones_active)
 	_milestones_tab_button.add_theme_stylebox_override("pressed", _tab_milestones_active)
-	_milestones_tab_button.add_theme_color_override("font_color", Color(0.95, 0.90, 1.0, 1.0) if is_ms else Color(0.76, 0.70, 0.88, 0.84))
+	var g_col := Color(0.95, 0.90, 1.0, 1.0) if (is_ms or _goals_highlight) else Color(0.76, 0.70, 0.88, 0.84)
+	_milestones_tab_button.add_theme_color_override("font_color", g_col)
 
 
 func open_store() -> void:
@@ -1264,7 +1374,8 @@ func update_store(
 	milestones: Array = [],
 	research_projects: Array = [],
 	void_relics: Array = [],
-	challenges: Array = []
+	challenges: Array = [],
+	daily_status: Dictionary = {}
 ) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
@@ -1282,7 +1393,13 @@ func update_store(
 	var can_prestige := bool(hud.get("can_prestige", false))
 	var can_fold := bool(hud.get("can_cosmic_fold", false))
 	var affordable_prestige := int(hud.get("affordable_prestige_count", 0))
-	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0
+	var affordable_void_relics := int(hud.get("affordable_void_relic_count", 0))
+	var affordable_research := int(hud.get("affordable_research_count", 0))
+	var can_claim_daily := bool(daily_status.get("can_claim", hud.get("can_claim_daily_reward", false)))
+	var can_build_beacon := bool(hud.get("can_build_astral_beacon", false))
+	_lab_highlight = affordable_research > 0 or can_claim_daily
+	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0 or affordable_void_relics > 0
+	_goals_highlight = can_build_beacon
 	_refresh_tab_styles()
 
 	var shards_fmt := String(hud.get("starlight_shards_formatted", "0"))
@@ -1319,7 +1436,7 @@ func update_store(
 
 	# Cosmic Fold & Void Relics section
 	_prisms_pill_label.text = "◈ %s" % String(hud.get("void_prisms_formatted", "0"))
-	var best_alt_fmt := String(hud.get("best_altitude_formatted", "0.0m"))
+	var fold_alt_fmt := String(hud.get("fold_best_altitude_formatted", hud.get("best_altitude_formatted", "0.0m")))
 	var pending_prisms_fmt := String(hud.get("pending_void_prisms_formatted", "0"))
 	if can_fold:
 		_cosmic_fold_status_label.text = "Fold now for +%s ◈ Void Prisms (Folds: %d)" % [pending_prisms_fmt, int(hud.get("cosmic_fold_count", 0))]
@@ -1328,7 +1445,7 @@ func update_store(
 		_cosmic_fold_button.disabled = false
 		_cosmic_fold_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	else:
-		_cosmic_fold_status_label.text = "Best Altitude: %s / 1.00Mm" % best_alt_fmt
+		_cosmic_fold_status_label.text = "Cycle Peak: %s / 1.00Mm" % fold_alt_fmt
 		_cosmic_fold_status_label.add_theme_color_override("font_color", Color(0.56, 0.90, 0.96, 0.94))
 		_cosmic_fold_button.text = "REACH 1.00Mm TO FOLD"
 		_cosmic_fold_button.disabled = true
@@ -1471,6 +1588,48 @@ func update_store(
 				bar_fill.bg_color = Color(0.46, 0.86, 0.92, 0.88)
 
 
+	# Daily Resonance Check-In Streak card (top of LAB tab)
+	if not daily_status.is_empty():
+		var d_streak := int(daily_status.get("streak_day", 0))
+		var d_next := clampi(int(daily_status.get("next_day", 1)), 1, 7)
+		var d_can := bool(daily_status.get("can_claim", false))
+		var d_next_fmt := String(daily_status.get("next_formatted", ""))
+		var d_stacks := int(daily_status.get("mastery_stacks", 0))
+		var d_max_stacks := int(daily_status.get("max_mastery_stacks", 10))
+		var d_bonus_pct := int(daily_status.get("mastery_bonus_pct", 0))
+		var d_preview := String(daily_status.get("next_reward_preview", ""))
+		var display_day := d_next if d_can else maxi(d_streak, 1)
+		_daily_title_label.text = "★ DAILY RESONANCE (DAY %d/7)" % display_day
+		_daily_mastery_label.text = "MASTERY +%d%% (%d/%d)" % [d_bonus_pct, d_stacks, d_max_stacks]
+		_daily_preview_label.text = ("Today's Gift: " if d_can else "Next Gift: ") + d_preview
+		for i in range(mini(7, _daily_pip_styles.size())):
+			var day_num := i + 1
+			var p_style: StyleBoxFlat = _daily_pip_styles[i]
+			var p_lbl: Label = _daily_pip_labels[i]
+			if day_num <= d_streak:
+				p_style.bg_color = Color(0.28, 0.16, 0.24, 0.94)
+				p_style.border_color = Color(0.96, 0.80, 0.50, 0.90)
+				p_lbl.text = "★%d" % day_num
+				p_lbl.add_theme_color_override("font_color", Color(0.99, 0.90, 0.64, 1.0))
+			elif d_can and day_num == d_next:
+				p_style.bg_color = Color(0.10, 0.24, 0.30, 0.96)
+				p_style.border_color = Color(0.52, 0.92, 0.96, 0.96)
+				p_lbl.text = "D%d" % day_num
+				p_lbl.add_theme_color_override("font_color", Color(0.94, 0.99, 1.0, 1.0))
+			else:
+				p_style.bg_color = Color(0.10, 0.05, 0.19, 0.82)
+				p_style.border_color = Color(0.46, 0.30, 0.64, 0.44)
+				p_lbl.text = "D%d" % day_num
+				p_lbl.add_theme_color_override("font_color", Color(0.76, 0.70, 0.88, 0.78))
+		if d_can:
+			_daily_claim_button.text = "CLAIM DAY %d GIFT ★" % d_next
+			_daily_claim_button.disabled = false
+			_daily_claim_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		else:
+			_daily_claim_button.text = "CLAIMED • NEXT IN %s" % d_next_fmt
+			_daily_claim_button.disabled = true
+			_daily_claim_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
+
 	var active_res := int(hud.get("active_research_count", 0))
 	var max_slots := int(hud.get("max_research_slots", 1))
 	var done_res := int(hud.get("completed_research_count", 0))
@@ -1571,6 +1730,11 @@ func get_research_count() -> int:
 func get_prestige_button() -> Button:
 	_ensure_ui()
 	return _prestige_button
+
+
+func get_daily_claim_button() -> Button:
+	_ensure_ui()
+	return _daily_claim_button
 
 
 func _on_card_purchase_requested(key: String) -> void:

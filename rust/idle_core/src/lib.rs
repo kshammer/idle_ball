@@ -21,14 +21,17 @@ pub use endgame::{
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
     ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE, LandingEvent,
-    OrbState, PERFECT_RELEASE_GRACE_SEC, PeakEvent, PulseEvent, RingCollectEvent,
-    SKY_RING_ALTITUDES, SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION, ZoneUnlockEvent,
-    arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
+    OrbState, PERFECT_PRE_IMPACT_BUFFER_SEC, PERFECT_RELEASE_GRACE_SEC, PeakEvent, PulseEvent,
+    RingCollectEvent, SKY_RING_ALTITUDES, SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION,
+    ZoneUnlockEvent, arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
     peak_altitude_for_launch_speed,
 };
 pub use research::{
-    ActiveResearch, COSMIC_EVENT_WINDOW_SECS, CosmicEventId, MAX_OVERDRIVE_SECS,
-    OVERDRIVE_ENERGY_MULT, ResearchCompleteEvent, ResearchId, ResearchView, format_duration_secs,
+    ActiveResearch, COMET_DURATION_SECS, COSMIC_EVENT_WINDOW_SECS, CometCollectEvent,
+    CometRewardKind, CometState, CometView, CosmicEventId, DailyRewardReport, DailyStatusView,
+    HARMONIC_SURGE_MULT, MAX_DAILY_MASTERY_STACKS, MAX_HARMONIC_SURGE_SECS, MAX_OVERDRIVE_SECS,
+    OVERDRIVE_ENERGY_MULT, ResearchCompleteEvent, ResearchId, ResearchView, SECONDS_PER_DAY,
+    daily_reward_preview, format_duration_secs,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
@@ -42,6 +45,8 @@ use physics::{
 };
 
 const AUTO_BUYER_INTERVAL_SEC: f64 = 0.45;
+const COMET_RNG_SEED: u64 = 0x5EED_C05A_1C01_u64;
+const COMET_INITIAL_COOLDOWN_SECS: f64 = 38.0;
 
 /// Pure-Rust simulation facade for the Cosmic Pulse unlimited-sky vertical bounce idle game.
 #[derive(Debug, Clone)]
@@ -51,9 +56,12 @@ pub struct Simulation {
     total_energy: f64,
     run_total_energy: f64,
     total_bounces: u64,
+    lifetime_bounces: u64,
     run_best_altitude: f64,
+    fold_best_altitude: f64,
     starlight_shards: u64,
     prestige_count: u32,
+    lifetime_prestiges: u32,
     upgrades: UpgradeState,
     prestige_upgrades: PrestigeUpgradeState,
     active_core: FlightCore,
@@ -61,9 +69,12 @@ pub struct Simulation {
     auto_buyer_cooldown: f64,
     orb: OrbState,
     eps: RollingEps,
+    arc_elapsed_secs: f64,
+    last_arc_eps: f64,
     arc_gravity: f64,
     trampoline_contact: TrampolineContactState,
     perfect_grace_remaining: f32,
+    buffered_perfect_remaining: f32,
     bounce_streak: u32,
     best_streak: u32,
     perfect_bounces_total: u64,
@@ -81,6 +92,15 @@ pub struct Simulation {
     current_cosmic_event: CosmicEventId,
     cosmic_event_remaining_secs: u64,
     overdrive_remaining_secs: f64,
+    harmonic_surge_remaining_secs: f64,
+    comet_rng_state: u64,
+    comet_cooldown_secs: f64,
+    comet_next_id: u64,
+    active_comet: Option<CometState>,
+    daily_streak: u32,
+    last_daily_claim_day: u64,
+    daily_mastery_stacks: u32,
+    last_clock_unix_secs: u64,
     last_offline_energy_gained: f64,
     total_playtime_secs: f64,
     trampoline_flex: f32,
@@ -111,9 +131,12 @@ impl Simulation {
             total_energy: 0.0,
             run_total_energy: 0.0,
             total_bounces: 0,
+            lifetime_bounces: 0,
             run_best_altitude: 0.0,
+            fold_best_altitude: 0.0,
             starlight_shards: 0,
             prestige_count: 0,
+            lifetime_prestiges: 0,
             upgrades,
             prestige_upgrades,
             active_core,
@@ -125,9 +148,12 @@ impl Simulation {
                 ..OrbState::default()
             },
             eps: RollingEps::default(),
+            arc_elapsed_secs: 0.0,
+            last_arc_eps: 0.0,
             arc_gravity: GRAVITY,
             trampoline_contact: TrampolineContactState::default(),
             perfect_grace_remaining: 0.0,
+            buffered_perfect_remaining: 0.0,
             bounce_streak: 0,
             best_streak: 0,
             perfect_bounces_total: 0,
@@ -145,6 +171,15 @@ impl Simulation {
             current_cosmic_event: CosmicEventId::SolarWind,
             cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
             overdrive_remaining_secs: 0.0,
+            harmonic_surge_remaining_secs: 0.0,
+            comet_rng_state: COMET_RNG_SEED,
+            comet_cooldown_secs: COMET_INITIAL_COOLDOWN_SECS,
+            comet_next_id: 1,
+            active_comet: None,
+            daily_streak: 0,
+            last_daily_claim_day: 0,
+            daily_mastery_stacks: 0,
+            last_clock_unix_secs: 0,
             last_offline_energy_gained: 0.0,
             total_playtime_secs: 0.0,
             trampoline_flex: 0.0,
@@ -163,8 +198,8 @@ impl Simulation {
         }
     }
 
-    /// Advances physics, auto-thruster pulses, orbital drones, sky rings, trampoline spring,
-    /// Stage-1/2/3 burns, Capacitor slingshots, milestones, auto-buyer, and rolling EPS.
+    /// Advances physics, auto-thruster pulses, orbital drones, sky rings, Starlight Comets,
+    /// trampoline spring, Stage-1/2/3 burns, Capacitor slingshots, milestones, auto-buyer, and EPS.
     pub fn step(&mut self, dt: f32) -> StepOutput {
         if !dt.is_finite() || dt <= 0.0 {
             return StepOutput::default();
@@ -174,6 +209,35 @@ impl Simulation {
         self.total_playtime_secs += dt as f64;
         if self.overdrive_remaining_secs > 0.0 {
             self.overdrive_remaining_secs = (self.overdrive_remaining_secs - dt as f64).max(0.0);
+        }
+        if self.harmonic_surge_remaining_secs > 0.0 {
+            self.harmonic_surge_remaining_secs =
+                (self.harmonic_surge_remaining_secs - dt as f64).max(0.0);
+        }
+        self.buffered_perfect_remaining = (self.buffered_perfect_remaining - dt).max(0.0);
+
+        if self.orb.altitude > 0.0
+            || self.orb.velocity_y > 0.0
+            || self.trampoline_contact.is_active()
+        {
+            self.arc_elapsed_secs += dt as f64;
+        }
+
+        // Starlight Comet lifecycle (only counts down while actively playing so resting state stays idle)
+        if let Some(mut comet) = self.active_comet {
+            comet.elapsed += dt;
+            if comet.elapsed >= comet.duration {
+                self.active_comet = None;
+                self.comet_cooldown_secs = self.roll_comet_cooldown();
+            } else {
+                self.active_comet = Some(comet);
+            }
+        } else if self.total_bounces > 0 || self.orb.altitude > 0.0 || self.upgrades.auto_pulse >= 1
+        {
+            self.comet_cooldown_secs -= dt as f64;
+            if self.comet_cooldown_secs <= 0.0 {
+                self.spawn_comet();
+            }
         }
 
         let mut auto_pulses = Vec::new();
@@ -310,6 +374,27 @@ impl Simulation {
             self.best_meteor_mult = self.best_meteor_mult.max(landing.meteor_multiplier);
             self.add_energy(landing.energy_gained);
             self.total_bounces = self.total_bounces.saturating_add(1);
+            self.lifetime_bounces = self.lifetime_bounces.saturating_add(1);
+            self.last_arc_eps = landing.energy_gained / self.arc_elapsed_secs.max(1.5);
+            self.arc_elapsed_secs = 0.0;
+        }
+        self.fold_best_altitude = self.fold_best_altitude.max(self.run_best_altitude);
+
+        if !self.trampoline_contact.is_active()
+            && self.orb.altitude <= 0.0
+            && self.orb.velocity_y <= 0.0
+            && self.orb.rocket_burn_remaining <= 0.0
+        {
+            self.arc_elapsed_secs = 0.0;
+        }
+
+        let mut triggered_pulses = Vec::new();
+        if self.buffered_perfect_remaining > 0.0
+            && (self.trampoline_contact.is_active() || self.perfect_grace_remaining > 0.0)
+            && self.orb.charge >= 1.0
+        {
+            self.buffered_perfect_remaining = 0.0;
+            triggered_pulses.push(self.fire_pulse(false));
         }
 
         let mut auto_bought = Vec::new();
@@ -352,6 +437,7 @@ impl Simulation {
             landings: phys.landings,
             peaks: phys.peaks,
             auto_pulses,
+            triggered_pulses,
             zone_unlocks: phys.zone_unlocks,
             rings: phys.rings,
             milestones,
@@ -396,7 +482,31 @@ impl Simulation {
     /// Returns whether tapping right now will score a Perfect Bounce on the trampoline.
     pub fn trampoline_perfect_window(&self) -> bool {
         self.upgrades.trampoline >= 1
+            && self.active_challenge != Some(ChallengeId::FreefallSprint)
             && (self.trampoline_contact.is_active() || self.perfect_grace_remaining > 0.0)
+    }
+
+    /// Exact closed-form time (seconds) until the falling orb impacts the trampoline (`-1.0` if not falling onto trampoline).
+    pub fn impact_eta_secs(&self) -> f32 {
+        if self.trampoline_contact.is_active() {
+            return 0.0;
+        }
+        if self.upgrades.trampoline >= 1
+            && self.active_challenge != Some(ChallengeId::FreefallSprint)
+            && self.orb.altitude > 0.0
+            && self.orb.velocity_y < 0.0
+        {
+            let v_down = -self.orb.velocity_y;
+            let gravity_mult = self
+                .active_challenge
+                .map_or(1.0, ChallengeId::gravity_multiplier)
+                .max(1.0);
+            let g = self.arc_gravity.max(GRAVITY) * gravity_mult;
+            let disc = (v_down * v_down + 2.0 * g * self.orb.altitude).max(0.0);
+            ((-v_down + disc.sqrt()) / g) as f32
+        } else {
+            -1.0
+        }
     }
 
     fn effective_max_charge(&self) -> u32 {
@@ -408,9 +518,34 @@ impl Simulation {
         }
     }
 
-    /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
+    /// Spends 1 Charge to boost the orb upward (or buffers a Perfect Bounce right before trampoline impact).
     pub fn tap(&mut self) -> PulseEvent {
-        if self.active_challenge == Some(ChallengeId::AfkAscent) || self.orb.charge < 1.0 {
+        if self.active_challenge == Some(ChallengeId::AfkAscent) {
+            return PulseEvent {
+                altitude: self.orb.altitude,
+                energy_gained: 0.0,
+                is_auto: false,
+                is_perfect: false,
+                charge_remaining: self.orb.charge,
+                succeeded: false,
+            };
+        }
+        let eta = self.impact_eta_secs();
+        if (0.0..=PERFECT_PRE_IMPACT_BUFFER_SEC).contains(&eta)
+            && !self.trampoline_contact.is_active()
+            && self.orb.altitude > 0.0
+        {
+            self.buffered_perfect_remaining = 0.14;
+            return PulseEvent {
+                altitude: self.orb.altitude,
+                energy_gained: 0.0,
+                is_auto: false,
+                is_perfect: false,
+                charge_remaining: self.orb.charge,
+                succeeded: true,
+            };
+        }
+        if self.orb.charge < 1.0 {
             return PulseEvent {
                 altitude: self.orb.altitude,
                 energy_gained: 0.0,
@@ -421,6 +556,118 @@ impl Simulation {
             };
         }
         self.fire_pulse(false)
+    }
+
+    fn next_comet_u64(&mut self) -> u64 {
+        self.comet_rng_state = self
+            .comet_rng_state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.comet_rng_state
+    }
+
+    fn roll_comet_cooldown(&mut self) -> f64 {
+        COMET_INITIAL_COOLDOWN_SECS + (self.next_comet_u64() % 18) as f64
+    }
+
+    fn spawn_comet(&mut self) {
+        let r_kind = (self.next_comet_u64() >> 16) % 100;
+        let reward = if r_kind < 60 {
+            CometRewardKind::StarlightCache
+        } else if r_kind < 85 {
+            CometRewardKind::HarmonicSurge
+        } else {
+            CometRewardKind::ChronoSpark
+        };
+        let r_y = ((self.next_comet_u64() >> 16) % 1000) as f32 / 1000.0;
+        let y_frac = 0.18 + r_y * 0.28;
+        let left_to_right = ((self.next_comet_u64() >> 16) & 1) == 0;
+        let id = self.comet_next_id;
+        self.comet_next_id = self.comet_next_id.saturating_add(1);
+        self.active_comet = Some(CometState {
+            id,
+            reward,
+            elapsed: 0.0,
+            duration: COMET_DURATION_SECS,
+            y_frac,
+            left_to_right,
+        });
+    }
+
+    /// Returns the currently gliding Starlight Comet, if one is active.
+    pub fn active_comet(&self) -> Option<CometView> {
+        self.active_comet.map(CometState::view)
+    }
+
+    /// Remaining seconds of `2.0x` Harmonic Surge energy boost from Starlight Comets.
+    pub fn harmonic_surge_remaining_secs(&self) -> f64 {
+        self.harmonic_surge_remaining_secs
+    }
+
+    /// Collects the active Starlight Comet (if present) and awards its reward.
+    pub fn collect_comet(&mut self) -> Option<CometCollectEvent> {
+        let comet = self.active_comet.take()?;
+        self.comet_cooldown_secs = self.roll_comet_cooldown();
+
+        let cache_burst = |sim: &Simulation, secs: f64| -> f64 {
+            let eps_based = sim.energy_per_sec().max(sim.drone_eps()) * secs;
+            let floor_based = sim.upgrades.impact_base_value()
+                * 18.0
+                * sky_zone_for_altitude(sim.orb.best_altitude).multiplier
+                * sim.global_energy_multiplier();
+            eps_based.max(floor_based)
+        };
+
+        match comet.reward {
+            CometRewardKind::StarlightCache => {
+                let gained = cache_burst(self, 45.0);
+                self.add_energy(gained);
+                Some(CometCollectEvent {
+                    reward: CometRewardKind::StarlightCache,
+                    energy_gained: gained,
+                    surge_secs_added: 0.0,
+                    research_secs_reduced: 0,
+                    label: format!("★ COMET +{} ⚡", format_number(gained)),
+                })
+            }
+            CometRewardKind::HarmonicSurge => {
+                let added = 45.0;
+                self.harmonic_surge_remaining_secs =
+                    (self.harmonic_surge_remaining_secs + added).min(MAX_HARMONIC_SURGE_SECS);
+                Some(CometCollectEvent {
+                    reward: CometRewardKind::HarmonicSurge,
+                    energy_gained: 0.0,
+                    surge_secs_added: added,
+                    research_secs_reduced: 0,
+                    label: "★ SURGE 2× (45s)".to_string(),
+                })
+            }
+            CometRewardKind::ChronoSpark => {
+                if !self.active_research.is_empty() {
+                    let reduced: u64 = 900;
+                    for act in &mut self.active_research {
+                        act.duration_secs = act.duration_secs.saturating_sub(reduced);
+                    }
+                    Some(CometCollectEvent {
+                        reward: CometRewardKind::ChronoSpark,
+                        energy_gained: 0.0,
+                        surge_secs_added: 0.0,
+                        research_secs_reduced: reduced,
+                        label: "★ LAB -15m!".to_string(),
+                    })
+                } else {
+                    let gained = cache_burst(self, 75.0);
+                    self.add_energy(gained);
+                    Some(CometCollectEvent {
+                        reward: CometRewardKind::StarlightCache,
+                        energy_gained: gained,
+                        surge_secs_added: 0.0,
+                        research_secs_reduced: 0,
+                        label: format!("★ COMET +{} ⚡", format_number(gained)),
+                    })
+                }
+            }
+        }
     }
 
     fn fire_pulse(&mut self, is_auto: bool) -> PulseEvent {
@@ -604,24 +851,14 @@ impl Simulation {
         }
     }
 
-    /// Performs a Horizon Shift prestige, awarding Starlight Shards and resetting run progress.
-    pub fn prestige(&mut self) -> u64 {
-        if !self.can_prestige() {
-            return 0;
-        }
-        let shards = self.pending_prestige_shards();
-        self.starlight_shards = self.starlight_shards.saturating_add(shards);
-        self.prestige_count = self.prestige_count.saturating_add(1);
-
-        self.energy = 0.0;
-        self.run_total_energy = 0.0;
-        self.total_bounces = 0;
-        self.run_best_altitude = 0.0;
-        self.upgrades = UpgradeState::default();
+    fn reset_arc_runtime_state(&mut self) {
         self.eps = RollingEps::default();
+        self.arc_elapsed_secs = 0.0;
+        self.last_arc_eps = 0.0;
         self.arc_gravity = GRAVITY;
         self.trampoline_contact = TrampolineContactState::default();
         self.perfect_grace_remaining = 0.0;
+        self.buffered_perfect_remaining = 0.0;
         self.bounce_streak = 0;
         self.trampoline_flex = 0.0;
         self.trampoline_flex_vel = 0.0;
@@ -634,6 +871,24 @@ impl Simulation {
         self.peak_meteor_intensity = 0.0;
         self.auto_pulse_cooldown = 0.0;
         self.auto_buyer_cooldown = 0.0;
+    }
+
+    /// Performs a Horizon Shift prestige, awarding Starlight Shards and resetting run progress.
+    pub fn prestige(&mut self) -> u64 {
+        if !self.can_prestige() {
+            return 0;
+        }
+        let shards = self.pending_prestige_shards();
+        self.starlight_shards = self.starlight_shards.saturating_add(shards);
+        self.prestige_count = self.prestige_count.saturating_add(1);
+        self.lifetime_prestiges = self.lifetime_prestiges.saturating_add(1);
+
+        self.energy = 0.0;
+        self.run_total_energy = 0.0;
+        self.total_bounces = 0;
+        self.run_best_altitude = 0.0;
+        self.upgrades = UpgradeState::default();
+        self.reset_arc_runtime_state();
 
         let preserved_best = self.orb.best_altitude;
         let max_charge = self
@@ -646,12 +901,18 @@ impl Simulation {
             ..OrbState::default()
         };
 
-        if self.prestige_upgrades.meteor_mastery >= 1 || self.void_relics.astral_headstart >= 1 {
+        let trampoline_ok = self.active_challenge != Some(ChallengeId::FreefallSprint);
+        let rockets_ok = self.active_challenge != Some(ChallengeId::PureElastic);
+        if (self.prestige_upgrades.meteor_mastery >= 1 || self.void_relics.astral_headstart >= 1)
+            && trampoline_ok
+        {
             self.upgrades.trampoline = 1;
         }
         if self.void_relics.astral_headstart >= 1 {
             self.upgrades.auto_pulse = 1;
-            self.upgrades.booster_rocket = 1;
+            if rockets_ok {
+                self.upgrades.booster_rocket = 1;
+            }
         }
         self.orb.max_charge = self.effective_max_charge();
         self.orb.charge = self.orb.max_charge as f64;
@@ -661,15 +922,19 @@ impl Simulation {
         shards
     }
 
-    /// Returns whether the player has reached `1Mm` for a 2nd-layer Cosmic Fold prestige.
+    /// Highest altitude reached in the current Cosmic Fold cycle (persists across Horizon Shifts).
+    pub fn fold_best_altitude(&self) -> f64 {
+        self.fold_best_altitude.max(self.run_best_altitude)
+    }
+
+    /// Returns whether the player has reached `1Mm` in this Cosmic Fold cycle for a 2nd-layer prestige.
     pub fn can_cosmic_fold(&self) -> bool {
-        self.orb.best_altitude >= COSMIC_FOLD_MIN_ALTITUDE
-            || self.run_best_altitude >= COSMIC_FOLD_MIN_ALTITUDE
+        self.fold_best_altitude() >= COSMIC_FOLD_MIN_ALTITUDE
     }
 
     /// Void Prisms that would be awarded by performing a Cosmic Fold right now.
     pub fn pending_void_prisms(&self) -> u64 {
-        let best = self.orb.best_altitude.max(self.run_best_altitude);
+        let best = self.fold_best_altitude();
         if best < COSMIC_FOLD_MIN_ALTITUDE {
             0
         } else {
@@ -692,25 +957,14 @@ impl Simulation {
         self.run_total_energy = 0.0;
         self.total_bounces = 0;
         self.run_best_altitude = 0.0;
+        self.fold_best_altitude = 0.0;
         self.starlight_shards = 0;
         self.prestige_count = 0;
         self.upgrades = UpgradeState::default();
         self.prestige_upgrades = PrestigeUpgradeState::default();
+        self.auto_buyer_enabled = false;
         self.active_challenge = None;
-        self.eps = RollingEps::default();
-        self.arc_gravity = GRAVITY;
-        self.trampoline_contact = TrampolineContactState::default();
-        self.perfect_grace_remaining = 0.0;
-        self.bounce_streak = 0;
-        self.trampoline_flex = 0.0;
-        self.trampoline_flex_vel = 0.0;
-        self.peak_emitted_this_arc = false;
-        self.arc_beat_record = false;
-        self.stage_two_fired_this_arc = false;
-        self.stage_three_fired_this_arc = false;
-        self.collected_rings.fill(false);
-        self.rings_collected_this_arc = 0;
-        self.peak_meteor_intensity = 0.0;
+        self.reset_arc_runtime_state();
 
         if self.void_relics.astral_headstart >= 1 {
             self.upgrades.trampoline = 1;
@@ -748,6 +1002,13 @@ impl Simulation {
             .collect()
     }
 
+    pub fn affordable_void_relic_count(&self) -> u32 {
+        VoidRelicId::ALL
+            .iter()
+            .filter(|&&id| self.void_relics.can_afford(id, self.void_prisms))
+            .count() as u32
+    }
+
     pub fn buy_void_relic(&mut self, id: VoidRelicId) -> bool {
         if !self.void_relics.can_afford(id, self.void_prisms) {
             return false;
@@ -756,9 +1017,13 @@ impl Simulation {
         self.void_prisms -= cost;
         self.void_relics.increment(id);
         if id == VoidRelicId::AstralHeadstart {
-            self.upgrades.trampoline = self.upgrades.trampoline.max(1);
+            if self.active_challenge != Some(ChallengeId::FreefallSprint) {
+                self.upgrades.trampoline = self.upgrades.trampoline.max(1);
+            }
             self.upgrades.auto_pulse = self.upgrades.auto_pulse.max(1);
-            self.upgrades.booster_rocket = self.upgrades.booster_rocket.max(1);
+            if self.active_challenge != Some(ChallengeId::PureElastic) {
+                self.upgrades.booster_rocket = self.upgrades.booster_rocket.max(1);
+            }
         }
         true
     }
@@ -770,18 +1035,27 @@ impl Simulation {
         self.run_total_energy = 0.0;
         self.run_best_altitude = 0.0;
         self.upgrades = UpgradeState::default();
-        self.eps = RollingEps::default();
-        self.arc_gravity = GRAVITY;
-        self.trampoline_contact = TrampolineContactState::default();
-        self.bounce_streak = 0;
-        self.collected_rings.fill(false);
-        self.rings_collected_this_arc = 0;
+        self.reset_arc_runtime_state();
         if id == ChallengeId::AfkAscent {
             // Give Trampoline + Auto-Thruster starter kit so AFK Ascent is immediately playable!
             self.upgrades.trampoline = 1;
             self.upgrades.auto_pulse = 1;
-        } else if self.prestige_upgrades.meteor_mastery >= 1 && id != ChallengeId::FreefallSprint {
-            self.upgrades.trampoline = 1;
+            if self.void_relics.astral_headstart >= 1 {
+                self.upgrades.booster_rocket = 1;
+            }
+        } else {
+            if (self.prestige_upgrades.meteor_mastery >= 1
+                || self.void_relics.astral_headstart >= 1)
+                && id != ChallengeId::FreefallSprint
+            {
+                self.upgrades.trampoline = 1;
+            }
+            if self.void_relics.astral_headstart >= 1 {
+                self.upgrades.auto_pulse = 1;
+                if id != ChallengeId::PureElastic {
+                    self.upgrades.booster_rocket = 1;
+                }
+            }
         }
         let preserved_best = self.orb.best_altitude;
         let max_charge = self.effective_max_charge();
@@ -932,7 +1206,7 @@ impl Simulation {
                 MilestoneId::StreakMaster => self.best_streak >= 10,
                 MilestoneId::RingRunner => self.total_rings_collected >= 25,
                 MilestoneId::MeteorBreaker => self.best_meteor_mult >= 2.0,
-                MilestoneId::FirstShift => self.prestige_count >= 1,
+                MilestoneId::FirstShift => self.lifetime_prestiges.max(self.prestige_count) >= 1,
             };
             if met {
                 self.unlocked_milestones.insert(id);
@@ -1086,11 +1360,13 @@ impl Simulation {
             1.0
         };
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
+        let perm_global = self.permanent_global_energy_multiplier();
         let base_drone_eps = self
             .upgrades
             .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45, self.active_core)
             * self.drone_research_mult()
             * zone_mult
+            * perm_global
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier();
         let auto_baseline_eps = if self.upgrades.trampoline >= 1 && self.upgrades.auto_pulse >= 1 {
@@ -1100,6 +1376,7 @@ impl Simulation {
                 * peak_factor
                 * self.upgrades.trampoline_multiplier()
                 * zone_mult
+                * perm_global
                 * self.prestige_upgrades.starlight_yield_mult()
                 * self.milestone_energy_multiplier())
                 / 7.0
@@ -1116,10 +1393,14 @@ impl Simulation {
             return OfflineReport::default();
         }
 
-        // Advance Overdrive timer while offline too
+        // Advance Overdrive & transient Harmonic Surge timers while offline too
         if self.overdrive_remaining_secs > 0.0 {
             self.overdrive_remaining_secs =
                 (self.overdrive_remaining_secs - capped_secs as f64).max(0.0);
+        }
+        if self.harmonic_surge_remaining_secs > 0.0 {
+            self.harmonic_surge_remaining_secs =
+                (self.harmonic_surge_remaining_secs - capped_secs as f64).max(0.0);
         }
 
         self.energy += gained;
@@ -1150,6 +1431,7 @@ impl Simulation {
     /// Updates wall-clock Cosmic Event and completes any finished Research Lab projects.
     pub fn tick_clock(&mut self, now_unix_secs: u64) -> Vec<ResearchCompleteEvent> {
         if now_unix_secs > 0 {
+            self.last_clock_unix_secs = self.last_clock_unix_secs.max(now_unix_secs);
             let (ev, rem) = CosmicEventId::for_timestamp(now_unix_secs);
             self.current_cosmic_event = ev;
             self.cosmic_event_remaining_secs = rem;
@@ -1238,6 +1520,173 @@ impl Simulation {
         self.completed_research.len()
     }
 
+    pub fn affordable_research_count(&self) -> u32 {
+        if self.active_research.len() >= self.max_research_slots() || !self.energy.is_finite() {
+            return 0;
+        }
+        ResearchId::ALL
+            .iter()
+            .filter(|&&id| {
+                !self.completed_research.contains(&id)
+                    && !self.active_research.iter().any(|a| a.id == id)
+                    && self.energy >= id.cost_energy()
+            })
+            .count() as u32
+    }
+
+    /// Returns whether a Daily Resonance check-in reward can be claimed at `now_unix_secs`.
+    pub fn can_claim_daily_reward(&self, now_unix_secs: u64) -> bool {
+        now_unix_secs >= SECONDS_PER_DAY
+            && (now_unix_secs / SECONDS_PER_DAY) > self.last_daily_claim_day
+    }
+
+    /// Convenience check against the last known wall-clock timestamp from `tick_clock()`.
+    pub fn can_claim_daily_reward_at_clock(&self) -> bool {
+        self.can_claim_daily_reward(self.last_clock_unix_secs)
+    }
+
+    pub fn daily_streak(&self) -> u32 {
+        self.daily_streak
+    }
+
+    pub fn daily_mastery_stacks(&self) -> u32 {
+        self.daily_mastery_stacks
+    }
+
+    /// Permanent Energy multiplier from completed 7-day Daily Resonance cycles (`1.00..=2.00`).
+    pub fn daily_mastery_multiplier(&self) -> f64 {
+        1.0 + 0.10 * (self.daily_mastery_stacks.min(MAX_DAILY_MASTERY_STACKS) as f64)
+    }
+
+    fn next_daily_day_for(&self, now_unix_secs: u64) -> u32 {
+        let today = now_unix_secs / SECONDS_PER_DAY;
+        if self.last_daily_claim_day > 0 && today <= self.last_daily_claim_day.saturating_add(2) {
+            (self.daily_streak % 7) + 1
+        } else {
+            1
+        }
+    }
+
+    /// Returns UI snapshot of the 7-day Daily Resonance check-in streak at `now_unix_secs`.
+    pub fn daily_status(&self, now_unix_secs: u64) -> DailyStatusView {
+        let can_claim = self.can_claim_daily_reward(now_unix_secs);
+        let today = now_unix_secs / SECONDS_PER_DAY;
+        let next_day = if can_claim {
+            self.next_daily_day_for(now_unix_secs)
+        } else {
+            (self.daily_streak % 7) + 1
+        };
+        let seconds_until_next = if can_claim || now_unix_secs < SECONDS_PER_DAY {
+            0
+        } else {
+            today
+                .saturating_add(1)
+                .saturating_mul(SECONDS_PER_DAY)
+                .saturating_sub(now_unix_secs)
+        };
+        let stacks = self.daily_mastery_stacks.min(MAX_DAILY_MASTERY_STACKS);
+        DailyStatusView {
+            streak_day: self.daily_streak,
+            next_day,
+            can_claim,
+            seconds_until_next,
+            next_formatted: format_duration_secs(seconds_until_next),
+            mastery_stacks: stacks,
+            max_mastery_stacks: MAX_DAILY_MASTERY_STACKS,
+            mastery_bonus_pct: stacks.saturating_mul(10),
+            next_reward_preview: daily_reward_preview(next_day).to_string(),
+        }
+    }
+
+    /// Claims today's Daily Resonance gift if available, advancing the forgiving 7-day streak.
+    pub fn claim_daily_reward(&mut self, now_unix_secs: u64) -> DailyRewardReport {
+        if now_unix_secs > 0 {
+            self.last_clock_unix_secs = self.last_clock_unix_secs.max(now_unix_secs);
+        }
+        if !self.can_claim_daily_reward(now_unix_secs) {
+            return DailyRewardReport::default();
+        }
+        let today = now_unix_secs / SECONDS_PER_DAY;
+        let day = self.next_daily_day_for(now_unix_secs);
+        self.last_daily_claim_day = today;
+
+        let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
+        let base_eps = self
+            .energy_per_sec()
+            .max(self.drone_eps())
+            .max(
+                self.upgrades.impact_base_value()
+                    * 1.2
+                    * zone_mult
+                    * self.permanent_global_energy_multiplier()
+                    * self.prestige_upgrades.starlight_yield_mult()
+                    * self.milestone_energy_multiplier(),
+            )
+            .max(0.15);
+
+        let (energy_secs, floor_energy, overdrive_secs, shards_bonus): (f64, f64, f64, u64) =
+            match day {
+                1 => (20.0 * 60.0, 150.0, 3600.0, 0),
+                2 => (30.0 * 60.0, 300.0, 5400.0, 0),
+                3 => (45.0 * 60.0, 500.0, 7200.0, 2),
+                4 => (60.0 * 60.0, 800.0, 7200.0, 0),
+                5 => (90.0 * 60.0, 1_200.0, 10_800.0, 3),
+                6 => (90.0 * 60.0, 1_600.0, 10_800.0, 4),
+                _ => (120.0 * 60.0, 2_500.0, 14_400.0, 0),
+            };
+
+        let energy_gained = (base_eps * energy_secs).max(floor_energy);
+        self.energy += energy_gained;
+        self.total_energy += energy_gained;
+        self.run_total_energy += energy_gained;
+        self.activate_overdrive(overdrive_secs);
+        if shards_bonus > 0 {
+            self.starlight_shards = self.starlight_shards.saturating_add(shards_bonus);
+        }
+
+        if day >= 7 {
+            self.daily_mastery_stacks = self
+                .daily_mastery_stacks
+                .saturating_add(1)
+                .min(MAX_DAILY_MASTERY_STACKS);
+            self.daily_streak = 0;
+        } else {
+            self.daily_streak = day;
+        }
+
+        let summary = if day >= 7 {
+            format!(
+                "DAY 7 GIFT: +{} ⚡ • +4h Overdrive • +10% Permanent Mastery!",
+                format_number(energy_gained)
+            )
+        } else if shards_bonus > 0 {
+            format!(
+                "DAY {} GIFT: +{} ⚡ • +{} Overdrive • +{} ★ Shards",
+                day,
+                format_number(energy_gained),
+                format_duration_secs(overdrive_secs as u64),
+                shards_bonus
+            )
+        } else {
+            format!(
+                "DAY {} GIFT: +{} ⚡ • +{} Overdrive",
+                day,
+                format_number(energy_gained),
+                format_duration_secs(overdrive_secs as u64)
+            )
+        };
+
+        DailyRewardReport {
+            claimed: true,
+            day_number: day,
+            energy_gained,
+            overdrive_secs_added: overdrive_secs,
+            shards_gained: shards_bonus,
+            mastery_stacks_after: self.daily_mastery_stacks,
+            summary,
+        }
+    }
+
     /// Activates or extends `+50% Overdrive Energy` boost (capped at 8 hours).
     pub fn activate_overdrive(&mut self, duration_secs: f64) {
         if duration_secs.is_finite() && duration_secs > 0.0 {
@@ -1297,7 +1746,7 @@ impl Simulation {
         research * self.current_cosmic_event.ring_energy_mult()
     }
 
-    fn global_energy_multiplier(&self) -> f64 {
+    fn permanent_global_energy_multiplier(&self) -> f64 {
         let od = if self.overdrive_remaining_secs > 0.0 {
             OVERDRIVE_ENERGY_MULT
         } else {
@@ -1307,10 +1756,21 @@ impl Simulation {
             * self.void_relics.echo_orb_energy_mult()
             * self.challenge_energy_multiplier()
             * self.astral_beacon_multiplier()
+            * self.daily_mastery_multiplier()
+    }
+
+    fn global_energy_multiplier(&self) -> f64 {
+        let surge = if self.harmonic_surge_remaining_secs > 0.0 {
+            HARMONIC_SURGE_MULT
+        } else {
+            1.0
+        };
+        self.permanent_global_energy_multiplier() * surge
     }
 
     /// Returns a clear, motivating "Next Goal" cliff guide string for the HUD.
     pub fn next_goal_text(&self) -> String {
+        let cost_mult = self.upgrade_cost_multiplier();
         let unlock_order = [
             UpgradeId::Trampoline,
             UpgradeId::AutoPulse,
@@ -1324,7 +1784,7 @@ impl Simulation {
                 return format!(
                     "NEXT CLIFF: {} ({} ⚡)",
                     id.name(),
-                    format_number(self.upgrades.cost(id))
+                    format_number(self.upgrades.cost(id) * cost_mult)
                 );
             }
         }
@@ -1343,9 +1803,7 @@ impl Simulation {
         if self.upgrades.level(UpgradeId::StageThreeWarp) == 0 {
             return format!(
                 "NEXT CLIFF: Stage-3 Warp Core ({} ⚡)",
-                format_number(
-                    self.upgrades.cost(UpgradeId::StageThreeWarp) * self.upgrade_cost_multiplier()
-                )
+                format_number(self.upgrades.cost(UpgradeId::StageThreeWarp) * cost_mult)
             );
         }
         if let Some(ch) = self.active_challenge {
@@ -1359,7 +1817,7 @@ impl Simulation {
         if self.cosmic_fold_count == 0 && !self.can_cosmic_fold() {
             return format!(
                 "NEXT GOAL: Cosmic Fold ({} / 1.00Mm)",
-                format_altitude(self.orb.best_altitude.max(self.run_best_altitude))
+                format_altitude(self.fold_best_altitude())
             );
         }
         if self.cosmic_fold_count == 0 && self.can_cosmic_fold() {
@@ -1452,8 +1910,17 @@ impl Simulation {
         self.total_bounces
     }
 
+    pub fn lifetime_bounces(&self) -> u64 {
+        self.lifetime_bounces
+    }
+
     pub fn energy_per_sec(&self) -> f64 {
-        self.eps.rate()
+        let rolling = self.eps.rate();
+        if self.bounce_streak >= 1 || self.orb.altitude > 0.0 {
+            rolling.max(self.drone_eps() + self.last_arc_eps * 0.85)
+        } else {
+            rolling
+        }
     }
 
     pub fn chamber_mode(&self) -> ChamberMode {
@@ -1516,6 +1983,10 @@ impl Simulation {
         self.prestige_count
     }
 
+    pub fn lifetime_prestiges(&self) -> u32 {
+        self.lifetime_prestiges
+    }
+
     pub fn perfect_bounces_total(&self) -> u64 {
         self.perfect_bounces_total
     }
@@ -1539,6 +2010,14 @@ impl Simulation {
     pub fn upgrades_for_bulk(&self, mode: BulkMode) -> Vec<UpgradeView> {
         let cost_mult = self.upgrade_cost_multiplier();
         let eff_energy = self.energy / cost_mult;
+        let thrust_mult = self.prestige_upgrades.warp_thrust_mult()
+            * self.research_thrust_mult()
+            * self.current_cosmic_event.thrust_mult();
+        let warp_stage_mult = if self.has_research(ResearchId::WarpCooling) {
+            1.40
+        } else {
+            1.0
+        };
         UpgradeId::ALL
             .iter()
             .map(|&id| {
@@ -1548,6 +2027,8 @@ impl Simulation {
                     self.prestige_upgrades,
                     self.active_core,
                     mode,
+                    thrust_mult,
+                    warp_stage_mult,
                 );
                 if (cost_mult - 1.0).abs() > 1e-6 {
                     v.cost *= cost_mult;
@@ -1622,6 +2103,13 @@ impl Simulation {
             completed_research: completed_res,
             active_research: self.active_research.clone(),
             overdrive_remaining_secs: self.overdrive_remaining_secs,
+            harmonic_surge_remaining_secs: self.harmonic_surge_remaining_secs,
+            fold_best_altitude: self.fold_best_altitude.max(self.run_best_altitude),
+            lifetime_bounces: self.lifetime_bounces.max(self.total_bounces),
+            lifetime_prestiges: self.lifetime_prestiges.max(self.prestige_count),
+            daily_streak: self.daily_streak,
+            last_daily_claim_day: self.last_daily_claim_day,
+            daily_mastery_stacks: self.daily_mastery_stacks,
             total_playtime_secs: self.total_playtime_secs,
             void_prisms: self.void_prisms,
             cosmic_fold_count: self.cosmic_fold_count,
@@ -1695,9 +2183,12 @@ impl Simulation {
             total_energy: data.total_energy,
             run_total_energy: data.run_total_energy,
             total_bounces: data.total_bounces,
+            lifetime_bounces: data.lifetime_bounces,
             run_best_altitude: data.run_best_altitude,
+            fold_best_altitude: data.fold_best_altitude,
             starlight_shards: data.starlight_shards,
             prestige_count: data.prestige_count,
+            lifetime_prestiges: data.lifetime_prestiges,
             void_prisms: data.void_prisms,
             cosmic_fold_count: data.cosmic_fold_count,
             upgrades,
@@ -1727,9 +2218,12 @@ impl Simulation {
                 meteor_intensity: 0.0,
             },
             eps: RollingEps::default(),
+            arc_elapsed_secs: 0.0,
+            last_arc_eps: 0.0,
             arc_gravity: GRAVITY,
             trampoline_contact: TrampolineContactState::default(),
             perfect_grace_remaining: 0.0,
+            buffered_perfect_remaining: 0.0,
             bounce_streak: 0,
             best_streak: data.best_streak,
             perfect_bounces_total: data.perfect_bounces_total,
@@ -1741,6 +2235,15 @@ impl Simulation {
             current_cosmic_event: CosmicEventId::SolarWind,
             cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
             overdrive_remaining_secs: data.overdrive_remaining_secs,
+            harmonic_surge_remaining_secs: data.harmonic_surge_remaining_secs,
+            comet_rng_state: COMET_RNG_SEED,
+            comet_cooldown_secs: COMET_INITIAL_COOLDOWN_SECS,
+            comet_next_id: 1,
+            active_comet: None,
+            daily_streak: data.daily_streak,
+            last_daily_claim_day: data.last_daily_claim_day,
+            daily_mastery_stacks: data.daily_mastery_stacks,
+            last_clock_unix_secs: data.last_saved_unix_secs,
             last_offline_energy_gained: 0.0,
             total_playtime_secs: data.total_playtime_secs,
             trampoline_flex: 0.0,
@@ -2081,5 +2584,420 @@ mod tests {
         assert_eq!(restored.echo_orb_level(), 1);
         assert_eq!(restored.completed_challenge_count(), 1);
         assert_eq!(restored.astral_beacon_stage(), ASTRAL_BEACON_MAX_STAGE);
+    }
+
+    #[test]
+    fn fold_best_altitude_anti_exploit_lifetime_stats_and_migration() {
+        let mut sim = Simulation::new();
+        sim.total_bounces = 15;
+        sim.lifetime_bounces = 15;
+        sim.orb.altitude = 1_600_000.0;
+        sim.orb.current_peak = 1_600_000.0;
+        sim.step(1.0 / 60.0);
+        assert!(sim.fold_best_altitude() >= 1_600_000.0);
+        assert!(sim.can_prestige());
+        assert!(sim.can_cosmic_fold());
+
+        // Horizon Shift preserves fold_best_altitude & increments lifetime_prestiges
+        assert!(sim.prestige() >= 1);
+        assert_eq!(sim.lifetime_prestiges(), 1);
+        assert_eq!(sim.lifetime_bounces(), 15);
+        assert!(
+            sim.can_cosmic_fold(),
+            "fold_best_altitude must survive Horizon Shift prestige"
+        );
+
+        // Cosmic Fold resets fold_best_altitude to 0.0 -> blocks immediate spam re-fold!
+        let prisms = sim.cosmic_fold();
+        assert!(prisms >= 1);
+        assert_eq!(sim.fold_best_altitude(), 0.0);
+        assert!(
+            !sim.can_cosmic_fold(),
+            "cosmic_fold() must reset fold_best_altitude so player cannot re-fold at 0m"
+        );
+        assert_eq!(sim.pending_void_prisms(), 0);
+        assert_eq!(sim.lifetime_bounces(), 15);
+        assert_eq!(sim.lifetime_prestiges(), 1);
+
+        // Saving/loading right after Cosmic Fold keeps fold locked (fold_best_altitude == 0.0)
+        let post_fold_json = sim.to_save_json_at(1_800_000_000).expect("save post fold");
+        let post_fold_restored =
+            Simulation::from_save_json(&post_fold_json).expect("load post fold");
+        assert!(!post_fold_restored.can_cosmic_fold());
+        assert_eq!(post_fold_restored.lifetime_bounces(), 15);
+        assert_eq!(post_fold_restored.lifetime_prestiges(), 1);
+
+        // Legacy save migration with cosmic_fold_count == 0 initializes fold_best_altitude from best_altitude
+        let legacy_pre_fold = r#"{
+            "version": 5,
+            "chamber_mode": "SkyClimb",
+            "energy": 100.0,
+            "total_energy": 1000.0,
+            "total_bounces": 42,
+            "best_altitude": 1500000.0,
+            "run_best_altitude": 200.0,
+            "run_total_energy": 100.0,
+            "trampoline": 1,
+            "tap_thrust": 1,
+            "pulse_charge": 0,
+            "impact_value": 1,
+            "auto_pulse": 0,
+            "booster_rocket": 0,
+            "starlight_shards": 5,
+            "prestige_count": 3,
+            "warp_thrust": 0,
+            "starlight_yield": 0,
+            "hyper_core": 0,
+            "meteor_mastery": 0,
+            "cosmic_fold_count": 0
+        }"#;
+        let mig = Simulation::from_save_json(legacy_pre_fold).expect("legacy migration");
+        assert!(mig.can_cosmic_fold());
+        assert_eq!(mig.lifetime_bounces(), 42);
+        assert_eq!(mig.lifetime_prestiges(), 3);
+    }
+
+    #[test]
+    fn si_altitude_formatting_gm_and_tm_consistency() {
+        assert_eq!(format_altitude(1_000_000.0), "1.00Mm");
+        assert_eq!(format_altitude(1_000_000_000.0), "1.00Gm");
+        assert_eq!(format_altitude(10_000_000_000.0), "10.00Gm");
+        assert_eq!(format_altitude(2_500_000_000_000.0), "2.50Tm");
+    }
+
+    #[test]
+    fn steady_eps_and_offline_earnings_with_permanent_multipliers() {
+        // Fresh resting state has 0.0 EPS
+        let fresh = Simulation::new();
+        assert_eq!(fresh.energy_per_sec(), 0.0);
+
+        // Airborne chain keeps EPS steady via last_arc_eps even on long arcs
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 10_000.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::TapThrust));
+        for _ in 0..4 {
+            assert!(sim.tap().succeeded);
+        }
+        let mut landed_once = false;
+        for _ in 0..900 {
+            let out = sim.step(1.0 / 60.0);
+            if !out.landings.is_empty() {
+                landed_once = true;
+                break;
+            }
+        }
+        assert!(landed_once);
+        // Step into rebound flight so orb is airborne with bounce_streak >= 1
+        for _ in 0..10 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.orb().altitude > 0.0);
+        assert!(sim.energy_per_sec() > 0.0);
+
+        // Compare offline earnings with permanent multipliers vs transient Harmonic Surge
+        let mut base_sim = Simulation::new();
+        seed_energy(&mut base_sim, 1_000_000.0);
+        assert!(base_sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(base_sim.buy_upgrade(UpgradeId::AutoPulse));
+        assert!(base_sim.buy_upgrade(UpgradeId::OrbitalDrones));
+        base_sim.run_best_altitude = 500.0;
+        base_sim.orb.best_altitude = 500.0;
+        base_sim.last_saved_unix_secs = 1_700_000_000;
+        base_sim.last_eps_snapshot = 0.0;
+
+        let mut boosted_sim = base_sim.clone();
+        boosted_sim.void_relics.echo_orb = 2; // 2.0x
+        boosted_sim.astral_beacon_stage = 2; // 2.0x
+        boosted_sim.daily_mastery_stacks = 5; // 1.5x
+        boosted_sim
+            .completed_challenges
+            .insert(ChallengeId::AfkAscent); // 1.35x
+
+        let mut surge_only_sim = base_sim.clone();
+        surge_only_sim.harmonic_surge_remaining_secs = 120.0; // transient -> excluded from offline
+
+        let r_base = base_sim.claim_offline_earnings(1_700_003_600);
+        let r_boosted = boosted_sim.claim_offline_earnings(1_700_003_600);
+        let r_surge = surge_only_sim.claim_offline_earnings(1_700_003_600);
+
+        assert!(r_base.energy_gained > 0.0);
+        let ratio = r_boosted.energy_gained / r_base.energy_gained;
+        let expected_ratio = 2.0 * 2.0 * 1.5 * 1.35;
+        assert!(
+            (ratio - expected_ratio).abs() < 1e-3,
+            "expected permanent multiplier ratio {expected_ratio:.3}, got {ratio:.3}"
+        );
+        assert!(
+            (r_surge.energy_gained - r_base.energy_gained).abs() < 1e-6,
+            "transient Harmonic Surge must not multiply offline earnings"
+        );
+    }
+
+    #[test]
+    fn pre_impact_perfect_buffer_and_140ms_grace() {
+        assert!((PERFECT_RELEASE_GRACE_SEC - 0.140).abs() < 1e-6);
+        assert!((PERFECT_PRE_IMPACT_BUFFER_SEC - 0.085).abs() < 1e-6);
+
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 1_000.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+
+        // Drop orb with 0 charge remaining (falling fast toward trampoline)
+        sim.orb.altitude = 40.0;
+        sim.orb.current_peak = 40.0;
+        sim.orb.velocity_y = -20.0;
+        sim.orb.charge = 0.0;
+
+        let mut buffered = false;
+        let mut saw_perfect_triggered = false;
+        for _ in 0..300 {
+            let eta = sim.impact_eta_secs();
+            if !buffered && eta > 0.0 && eta <= PERFECT_PRE_IMPACT_BUFFER_SEC {
+                // Even with charge == 0.0 while falling, tap() arms the pre-impact buffer!
+                let ev = sim.tap();
+                assert!(ev.succeeded);
+                assert!(!ev.is_perfect);
+                assert_eq!(ev.energy_gained, 0.0);
+                buffered = true;
+            }
+            let out = sim.step(1.0 / 60.0);
+            for tp in &out.triggered_pulses {
+                if tp.succeeded && tp.is_perfect {
+                    saw_perfect_triggered = true;
+                }
+            }
+            if saw_perfect_triggered {
+                break;
+            }
+        }
+        assert!(
+            buffered,
+            "expected orb to enter pre-impact ETA buffer window"
+        );
+        assert!(
+            saw_perfect_triggered,
+            "expected buffered tap to auto-fire Perfect Bounce in StepOutput.triggered_pulses"
+        );
+        assert_eq!(sim.perfect_bounces_total(), 1);
+    }
+
+    #[test]
+    fn starlight_comet_spawning_and_all_three_rewards() {
+        // Fresh idle sim never spawns comets
+        let mut idle = Simulation::new();
+        for _ in 0..1000 {
+            idle.step(0.1);
+        }
+        assert!(idle.active_comet().is_none());
+        assert_eq!(idle.energy(), 0.0);
+
+        // Active sim deterministically spawns a comet after ~38s
+        let mut sim = Simulation::new();
+        sim.tap();
+        let mut spawned = false;
+        for _ in 0..450 {
+            sim.step(0.1);
+            if sim.active_comet().is_some() {
+                spawned = true;
+                break;
+            }
+        }
+        assert!(
+            spawned,
+            "expected deterministic Starlight Comet spawn during active play"
+        );
+
+        // 1. StarlightCache awards substantial energy
+        sim.active_comet = Some(CometState {
+            id: 1,
+            reward: CometRewardKind::StarlightCache,
+            elapsed: 1.0,
+            duration: COMET_DURATION_SECS,
+            y_frac: 0.3,
+            left_to_right: true,
+        });
+        let e_before = sim.energy();
+        let ev_cache = sim.collect_comet().expect("collect cache");
+        assert_eq!(ev_cache.reward, CometRewardKind::StarlightCache);
+        assert!(ev_cache.energy_gained > 0.0);
+        assert!(sim.energy() > e_before);
+
+        // 2. HarmonicSurge adds +45s (capped at 120s), multiplies active energy by 2x, persists in save
+        let normal_mult = sim.global_energy_multiplier();
+        for _ in 0..4 {
+            sim.active_comet = Some(CometState {
+                id: 2,
+                reward: CometRewardKind::HarmonicSurge,
+                elapsed: 1.0,
+                duration: COMET_DURATION_SECS,
+                y_frac: 0.3,
+                left_to_right: false,
+            });
+            let ev_surge = sim.collect_comet().expect("collect surge");
+            assert_eq!(ev_surge.reward, CometRewardKind::HarmonicSurge);
+        }
+        assert!((sim.harmonic_surge_remaining_secs() - MAX_HARMONIC_SURGE_SECS).abs() < 1e-6);
+        assert!((sim.global_energy_multiplier() / normal_mult - HARMONIC_SURGE_MULT).abs() < 1e-6);
+        let saved = sim.to_save_json_at(1_800_000_000).expect("save surge");
+        let restored = Simulation::from_save_json(&saved).expect("load surge");
+        assert!((restored.harmonic_surge_remaining_secs() - MAX_HARMONIC_SURGE_SECS).abs() < 1e-6);
+
+        // 3. ChronoSpark reduces active research duration by 900s, or falls back to 75s cache when idle
+        sim.active_comet = Some(CometState {
+            id: 3,
+            reward: CometRewardKind::ChronoSpark,
+            elapsed: 1.0,
+            duration: COMET_DURATION_SECS,
+            y_frac: 0.3,
+            left_to_right: true,
+        });
+        let ev_fallback = sim.collect_comet().expect("chrono fallback");
+        assert!(ev_fallback.energy_gained > 0.0);
+
+        seed_energy(&mut sim, 10_000.0);
+        let t0 = 1_800_000_000_u64;
+        assert!(sim.start_research(ResearchId::OfflineVault, t0)); // 15m = 900s
+        sim.active_comet = Some(CometState {
+            id: 4,
+            reward: CometRewardKind::ChronoSpark,
+            elapsed: 1.0,
+            duration: COMET_DURATION_SECS,
+            y_frac: 0.3,
+            left_to_right: true,
+        });
+        let ev_chrono = sim.collect_comet().expect("chrono spark");
+        assert_eq!(ev_chrono.research_secs_reduced, 900);
+        let done = sim.tick_clock(t0);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].id, ResearchId::OfflineVault);
+    }
+
+    #[test]
+    fn daily_resonance_streak_48h_grace_and_day7_mastery() {
+        let mut sim = Simulation::new();
+        assert!(!sim.can_claim_daily_reward(0));
+        assert!(!sim.can_claim_daily_reward(SECONDS_PER_DAY - 1));
+
+        let mut day = 20_000_u64;
+        let ts = |d: u64| d * SECONDS_PER_DAY + 3600;
+
+        // Day 1 claim & duplicate same-day block
+        assert!(sim.can_claim_daily_reward(ts(day)));
+        let r1 = sim.claim_daily_reward(ts(day));
+        assert!(r1.claimed);
+        assert_eq!(r1.day_number, 1);
+        assert!(r1.energy_gained >= 150.0);
+        assert!(!sim.can_claim_daily_reward(ts(day)));
+        assert!(!sim.claim_daily_reward(ts(day)).claimed);
+
+        // Skip 1 full day (48h grace gap: day + 2) -> streak continues to Day 2!
+        day += 2;
+        let r2 = sim.claim_daily_reward(ts(day));
+        assert!(r2.claimed);
+        assert_eq!(r2.day_number, 2);
+
+        // Claim Days 3..6 consecutively
+        for expected_day in 3..=6 {
+            day += 1;
+            let r = sim.claim_daily_reward(ts(day));
+            assert!(r.claimed);
+            assert_eq!(r.day_number, expected_day);
+        }
+
+        // Day 7 grants +2h Energy, +4h Overdrive, +1 permanent Mastery stack, and wraps streak to 0
+        day += 1;
+        let r7 = sim.claim_daily_reward(ts(day));
+        assert!(r7.claimed);
+        assert_eq!(r7.day_number, 7);
+        assert!((r7.overdrive_secs_added - 14_400.0).abs() < 1e-6);
+        assert_eq!(r7.mastery_stacks_after, 1);
+        assert_eq!(sim.daily_streak(), 0);
+        assert!((sim.daily_mastery_multiplier() - 1.10).abs() < 1e-6);
+
+        // Missing > 48h (day + 3) resets next claim cleanly to Day 1
+        day += 1;
+        assert_eq!(sim.claim_daily_reward(ts(day)).day_number, 1);
+        day += 3;
+        assert_eq!(sim.claim_daily_reward(ts(day)).day_number, 1);
+
+        // Save/load preserves Daily Resonance state
+        let json = sim.to_save_json_at(ts(day)).expect("save daily");
+        let restored = Simulation::from_save_json(&json).expect("load daily");
+        assert_eq!(restored.daily_mastery_stacks(), 1);
+        assert_eq!(restored.daily_streak(), 1);
+        assert!(!restored.can_claim_daily_reward(ts(day)));
+        assert!(restored.can_claim_daily_reward(ts(day + 1)));
+    }
+
+    #[test]
+    fn clean_challenge_resets_astral_headstart_and_accurate_readouts() {
+        let mut sim = Simulation::new();
+        sim.void_relics.astral_headstart = 1;
+        sim.trampoline_flex = 0.8;
+        sim.trampoline_flex_vel = 5.0;
+        sim.perfect_grace_remaining = 0.1;
+        sim.buffered_perfect_remaining = 0.1;
+        sim.stage_two_fired_this_arc = true;
+        sim.stage_three_fired_this_arc = true;
+        sim.auto_pulse_cooldown = 0.5;
+        sim.auto_buyer_cooldown = 0.4;
+        sim.arc_elapsed_secs = 12.0;
+        sim.last_arc_eps = 999.0;
+
+        // PureElastic blocks rockets even with AstralHeadstart, while keeping Trampoline + AutoPulse
+        sim.start_challenge(ChallengeId::PureElastic);
+        assert_eq!(sim.trampoline_level(), 1);
+        assert_eq!(sim.auto_pulse_level(), 1);
+        assert_eq!(sim.booster_rocket_level(), 0);
+        assert_eq!(sim.trampoline_flex(), 0.0);
+        assert!(!sim.stage_two_fired_this_arc);
+        assert!(!sim.stage_three_fired_this_arc);
+        assert_eq!(sim.buffered_perfect_remaining, 0.0);
+        assert_eq!(sim.last_arc_eps, 0.0);
+
+        // FreefallSprint blocks trampoline even with AstralHeadstart
+        sim.start_challenge(ChallengeId::FreefallSprint);
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.auto_pulse_level(), 1);
+        assert_eq!(sim.booster_rocket_level(), 1);
+
+        // OrbitalTrial applies 1.5x cost multiplier in next_goal_text()
+        sim.void_relics.astral_headstart = 0;
+        sim.start_challenge(ChallengeId::OrbitalTrial);
+        assert!(
+            sim.next_goal_text().contains("300"),
+            "expected Trampoline cost 200*1.5=300 in next_goal_text, got: {}",
+            sim.next_goal_text()
+        );
+        sim.exit_challenge();
+
+        // UpgradeState::view() reflects CryoThrusters & SolarWind thrust multipliers
+        sim.tick_clock(COSMIC_EVENT_WINDOW_SECS); // MeteorShower (1.0x thrust)
+        let before_label = sim
+            .upgrades()
+            .into_iter()
+            .find(|u| u.id == UpgradeId::TapThrust)
+            .unwrap()
+            .effect_label;
+        sim.completed_research.insert(ResearchId::CryoThrusters); // +25% thrust
+        sim.tick_clock(0);
+        sim.current_cosmic_event = CosmicEventId::SolarWind; // +35% thrust
+        let after_label = sim
+            .upgrades()
+            .into_iter()
+            .find(|u| u.id == UpgradeId::TapThrust)
+            .unwrap()
+            .effect_label;
+        assert_ne!(
+            before_label, after_label,
+            "TapThrust view should reflect CryoThrusters & SolarWind thrust boosts"
+        );
+
+        // Affordable research & void relic notification counts
+        seed_energy(&mut sim, 5_000.0);
+        assert!(sim.affordable_research_count() >= 1);
+        sim.void_prisms = 5;
+        assert!(sim.affordable_void_relic_count() >= 1);
     }
 }
