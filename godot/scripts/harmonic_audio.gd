@@ -89,6 +89,8 @@ func _process(delta: float) -> void:
 				fade_gain = clampf(fade_rem / VOICE_FADEOUT_SEC, 0.0, 1.0)
 
 			var freq: float = v["freq"]
+			var freq_end: float = v.get("freq_end", freq)
+			var cur_freq := lerpf(freq, freq_end, clampf(age / maxf(duration, 0.01), 0.0, 1.0))
 			var phase: float = v["phase"]
 			var amp: float = v["amp"]
 			var decay: float = v["decay"]
@@ -100,7 +102,7 @@ func _process(delta: float) -> void:
 			var wave := sin(phase) + harmonic_mix * sin(phase * 2.0) * exp(-age * (decay * 1.6))
 			sample += wave * amp * env
 
-			v["phase"] = fmod(phase + TAU * freq * inv_rate, TAU)
+			v["phase"] = fmod(phase + TAU * cur_freq * inv_rate, TAU)
 			v["age"] = age + inv_rate
 
 		# Smooth soft-clip limiter
@@ -154,6 +156,52 @@ func play_upgrade() -> void:
 	_spawn_voice(659.25, 0.15, 0.46, 7.0, 0.14, 0.110, 0.010)
 
 
+func play_perfect_bounce() -> void:
+	if _muted:
+		return
+	# Luminous warm Cmaj9 pentatonic shimmer chord
+	_spawn_voice(261.63, 0.16, 0.48, 5.8, 0.14, 0.0, 0.010)
+	_spawn_voice(392.00, 0.14, 0.50, 5.6, 0.12, 0.025, 0.010)
+	_spawn_voice(587.33, 0.13, 0.55, 5.2, 0.16, 0.055, 0.012)
+
+
+func play_ring_collect(ring_index: int) -> void:
+	if _muted:
+		return
+	var idx := clampi(ring_index % PENTATONIC_HZ.size(), 0, PENTATONIC_HZ.size() - 1)
+	var base_hz: float = PENTATONIC_HZ[idx]
+	_spawn_voice(base_hz * 1.5, 0.11, 0.40, 7.0, 0.18, 0.0, 0.008)
+	_spawn_voice(base_hz * 2.0, 0.08, 0.44, 6.4, 0.10, 0.032, 0.010)
+
+
+func play_meteor_slam(intensity: float) -> void:
+	if _muted:
+		return
+	var power := clampf(intensity, 0.25, 1.0)
+	# Velvety low-octave sub-thump glide (no harsh clip)
+	_spawn_voice(104.0, 0.22 * power, 0.34, 7.5, 0.08, 0.0, 0.006, 52.0)
+
+
+func play_rocket_ignite(is_stage_two: bool) -> void:
+	if _muted:
+		return
+	if is_stage_two:
+		_spawn_voice(220.0, 0.12, 0.58, 4.2, 0.18, 0.0, 0.030, 440.0)
+		_spawn_voice(329.63, 0.10, 0.62, 4.0, 0.14, 0.040, 0.030, 659.25)
+	else:
+		_spawn_voice(164.81, 0.11, 0.46, 5.0, 0.16, 0.0, 0.025, 293.66)
+
+
+func play_prestige_chord() -> void:
+	if _muted:
+		return
+	# Expansive 4-note Vaporwave twilight swell
+	_spawn_voice(220.00, 0.14, 0.85, 3.2, 0.12, 0.0, 0.040)
+	_spawn_voice(329.63, 0.13, 0.85, 3.2, 0.12, 0.070, 0.040)
+	_spawn_voice(440.00, 0.13, 0.90, 3.0, 0.14, 0.140, 0.040)
+	_spawn_voice(659.25, 0.12, 1.00, 2.8, 0.16, 0.210, 0.045)
+
+
 func _spawn_voice(
 	freq: float,
 	amp: float,
@@ -161,7 +209,8 @@ func _spawn_voice(
 	decay: float,
 	harmonic_mix: float,
 	delay: float,
-	attack: float = 0.008
+	attack: float = 0.008,
+	freq_end: float = -1.0
 ) -> void:
 	var active_count := 0
 	for v in _voices:
@@ -174,6 +223,7 @@ func _spawn_voice(
 				break
 	_voices.append({
 		"freq": freq,
+		"freq_end": freq if freq_end <= 0.0 else freq_end,
 		"phase": 0.0,
 		"amp": amp,
 		"age": 0.0,

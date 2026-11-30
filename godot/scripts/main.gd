@@ -16,6 +16,9 @@ var _best_label: Label
 var _zone_label: Label
 var _zone_shards_divider: Label
 var _shards_label: Label
+var _combo_divider: Label
+var _combo_label: Label
+var _zone_progress_bar: ProgressBar
 var _sound_button: Button
 var _reset_button: Button
 
@@ -27,10 +30,13 @@ var _store_badge: PanelContainer
 var _store_badge_label: Label
 
 var _reset_overlay: Control
+var _offline_overlay: Control
+var _offline_desc_label: Label
 var _autosave_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
 var _zone_mood: float = 0.0
+var _zone_level_smooth: float = 0.0
 
 
 func _ready() -> void:
@@ -44,7 +50,7 @@ func _ready() -> void:
 	_refresh_ui()
 	if _sim != null:
 		var init_hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(init_hud, 0.0)
+		_arena.update_state(init_hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(init_hud, 0.0)
 	else:
 		_sync_backdrop_uniforms({}, 0.0)
@@ -62,8 +68,20 @@ func open_store() -> void:
 	if _store_window == null:
 		return
 	if _sim != null:
-		_store_window.update_store(_sim.get_hud_snapshot(), _sim.get_upgrades(), _sim.get_prestige_upgrades())
+		_sync_store_window(_sim.get_hud_snapshot())
 	_store_window.open_store()
+
+
+func _sync_store_window(hud: Dictionary) -> void:
+	if _store_window == null or _sim == null:
+		return
+	var bulk_mode := _store_window.get_bulk_mode()
+	_store_window.update_store(
+		hud,
+		_sim.get_upgrades_for_bulk(bulk_mode),
+		_sim.get_prestige_upgrades(),
+		_sim.get_milestones()
+	)
 
 
 func close_store() -> void:
@@ -137,13 +155,18 @@ func _build_ui() -> void:
 	_store_window = StoreWindow.new()
 	_store_window.name = "StoreWindow"
 	_store_window.upgrade_selected.connect(_on_upgrade_requested)
+	_store_window.bulk_mode_changed.connect(_on_bulk_mode_changed)
+	_store_window.auto_buyer_toggled.connect(_on_auto_buyer_toggled)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
 	add_child(_store_window)
 
-	# 7. Reset Confirmation Overlay on top of everything (hidden initially)
+	# 7. Reset Confirmation Overlay & Welcome Back Offline Earnings Overlay (hidden initially)
 	_reset_overlay = _build_reset_overlay()
 	add_child(_reset_overlay)
+
+	_offline_overlay = _build_offline_overlay()
+	add_child(_offline_overlay)
 
 
 func _build_hud_panel() -> PanelContainer:
@@ -262,6 +285,35 @@ func _build_hud_panel() -> PanelContainer:
 	_shards_label.add_theme_font_size_override("font_size", 17)
 	_shards_label.add_theme_color_override("font_color", Color(0.96, 0.78, 0.50, 0.98))
 	zone_row.add_child(_shards_label)
+
+	_combo_divider = _make_stat_divider()
+	_combo_divider.visible = false
+	zone_row.add_child(_combo_divider)
+
+	_combo_label = Label.new()
+	_combo_label.name = "ComboLabel"
+	_combo_label.text = "COMBO 1.0x"
+	_combo_label.visible = false
+	_combo_label.add_theme_font_size_override("font_size", 17)
+	_combo_label.add_theme_color_override("font_color", Color(0.56, 0.92, 0.96, 0.96))
+	zone_row.add_child(_combo_label)
+
+	# Sleek 6px pastel next-zone progress bar
+	_zone_progress_bar = ProgressBar.new()
+	_zone_progress_bar.name = "ZoneProgressBar"
+	_zone_progress_bar.custom_minimum_size = Vector2(0, 6)
+	_zone_progress_bar.show_percentage = false
+	_zone_progress_bar.min_value = 0.0
+	_zone_progress_bar.max_value = 1.0
+	var zp_bg := StyleBoxFlat.new()
+	zp_bg.bg_color = Color(0.14, 0.07, 0.24, 0.86)
+	zp_bg.set_corner_radius_all(3)
+	var zp_fill := StyleBoxFlat.new()
+	zp_fill.bg_color = Color(0.52, 0.88, 0.94, 0.88)
+	zp_fill.set_corner_radius_all(3)
+	_zone_progress_bar.add_theme_stylebox_override("background", zp_bg)
+	_zone_progress_bar.add_theme_stylebox_override("fill", zp_fill)
+	vbox.add_child(_zone_progress_bar)
 
 	return panel
 
@@ -414,6 +466,60 @@ func _build_reset_overlay() -> Control:
 	return overlay
 
 
+func _build_offline_overlay() -> Control:
+	var overlay := ColorRect.new()
+	overlay.name = "OfflineOverlay"
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.color = Color(0.03, 0.01, 0.09, 0.78)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay.visible = false
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var modal := PanelContainer.new()
+	modal.custom_minimum_size = Vector2(680, 0)
+	modal.add_theme_stylebox_override("panel", _make_glass_style(
+		Color(0.085, 0.045, 0.18, 0.95),
+		Color(0.48, 0.88, 0.94, 0.78),
+		22,
+		32,
+		28
+	))
+	center.add_child(modal)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 18)
+	modal.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "W E L C O M E   B A C K"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 30)
+	title.add_theme_color_override("font_color", Color(0.96, 0.86, 0.62, 1.0))
+	vbox.add_child(title)
+
+	_offline_desc_label = Label.new()
+	_offline_desc_label.name = "OfflineDescLabel"
+	_offline_desc_label.text = ""
+	_offline_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_offline_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_offline_desc_label.add_theme_font_size_override("font_size", 22)
+	_offline_desc_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 0.94))
+	vbox.add_child(_offline_desc_label)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_child(btn_row)
+
+	var collect_btn := _make_modal_button("Collect ⚡", Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92))
+	collect_btn.pressed.connect(func() -> void: _offline_overlay.visible = false)
+	btn_row.add_child(collect_btn)
+
+	return overlay
+
+
 func _make_stat_divider() -> Label:
 	var lbl := Label.new()
 	lbl.text = "•"
@@ -495,9 +601,23 @@ func _process(delta: float) -> void:
 		for landing in landings:
 			var speed := float(landing.get("impact_speed", 10.0))
 			var used_tramp := bool(landing.get("used_trampoline", false))
+			var meteor_mult := float(landing.get("meteor_multiplier", 1.0))
 			var norm_pos := 0.35 if used_tramp else 0.15
 			var speed_ratio := clampf(speed / 22.0, 0.4, 1.7)
 			_audio.play_bounce(norm_pos, speed_ratio)
+			if meteor_mult >= 1.45:
+				_audio.play_meteor_slam(clampf((meteor_mult - 1.0) / 1.5, 0.3, 1.0))
+
+	var rings: Array = step_result.get("rings", [])
+	if not rings.is_empty():
+		_arena.add_ring_collects(rings)
+		for ring in rings:
+			_audio.play_ring_collect(int(ring.get("ring_index", 0)))
+
+	if bool(step_result.get("stage_two_ignited", false)):
+		_audio.play_rocket_ignite(true)
+	elif bool(step_result.get("rocket_ignited", false)):
+		_audio.play_rocket_ignite(false)
 
 	var auto_pulses: Array = step_result.get("auto_pulses", [])
 	if not auto_pulses.is_empty():
@@ -516,10 +636,15 @@ func _process(delta: float) -> void:
 	var zone_unlocks: Array = step_result.get("zone_unlocks", [])
 	if not zone_unlocks.is_empty():
 		_arena.add_zone_unlocks(zone_unlocks)
+		_audio.play_prestige_chord()
+
+	var milestones: Array = step_result.get("milestones", [])
+	if not milestones.is_empty():
+		_arena.add_milestone_unlocks(milestones)
 		_audio.play_upgrade()
 
 	var hud: Dictionary = _sim.get_hud_snapshot()
-	_arena.update_state(hud, dt)
+	_arena.update_state(hud, dt, _sim.get_sky_rings())
 	_sync_backdrop_uniforms(hud, dt)
 	_refresh_ui(hud)
 
@@ -532,19 +657,22 @@ func _process(delta: float) -> void:
 func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	if _backdrop_mat == null:
 		return
-	# Eye-comfort backdrop: horizon, sun, and perspective floor grid stay completely stationary
-	# (ground_screens = 0.0 -> zero vertical bobbing or motion sickness), while the twilight sky
-	# gently deepens with live altitude and distant pastel stars drift subtly with the camera.
+	# Eye-comfort backdrop: horizon, sun, perspective grid, and zone landmarks stay stationary
+	# (ground_screens = 0.0, parallax_scroll = 0.0 -> zero vertical bobbing or motion sickness),
+	# while sky color & atmospheric zone landmarks transition smoothly with altitude and zone.
 	var live_alt := maxf(float(hud.get("altitude", 0.0)), 0.0)
 	var alt_mood := clampf(log(1.0 + live_alt / 25.0) / log(1.0 + 1000000.0 / 25.0), 0.0, 1.0)
-	var zone_idx := int(hud.get("zone_index", 0))
-	var zone_floor := clampf(float(zone_idx) / 8.0, 0.0, 1.0) * 0.35
+	var zone_idx := float(int(hud.get("zone_index", 0)))
+	var zone_floor := clampf(zone_idx / 8.0, 0.0, 1.0) * 0.35
 	var target_mood := clampf(maxf(alt_mood, zone_floor), 0.0, 1.0)
 	if dt <= 0.0:
 		_zone_mood = target_mood
+		_zone_level_smooth = zone_idx
 	else:
 		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-2.2 * dt))
+		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, 1.0 - exp(-1.4 * dt))
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
+	_backdrop_mat.set_shader_parameter("zone_level", _zone_level_smooth)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
 	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
 
@@ -582,6 +710,16 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 	if show_shards:
 		_shards_label.text = "★ %s SHARDS" % String(hud.get("starlight_shards_formatted", "0"))
 
+	var streak := int(hud.get("bounce_streak", 0))
+	var show_combo := streak >= 2
+	_combo_label.visible = show_combo
+	_combo_divider.visible = show_combo
+	if show_combo:
+		var combo_mult := float(hud.get("combo_multiplier", 1.0))
+		_combo_label.text = "STREAK %d • %.2fx" % [streak, combo_mult]
+
+	_zone_progress_bar.value = clampf(float(hud.get("zone_progress_frac", 0.0)), 0.0, 1.0)
+
 	var notifications := int(hud.get("total_store_notifications", 0))
 	if notifications != _last_store_notifications:
 		_last_store_notifications = notifications
@@ -595,7 +733,7 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 			_store_btn_normal.border_color = Color(0.84, 0.44, 0.72, 0.62)
 
 	if _store_window != null and _store_window.is_open():
-		_store_window.update_store(hud, _sim.get_upgrades(), _sim.get_prestige_upgrades())
+		_sync_store_window(hud)
 
 
 func _on_playfield_tapped() -> void:
@@ -604,19 +742,35 @@ func _on_playfield_tapped() -> void:
 	var pulse: Dictionary = _sim.tap()
 	_arena.add_pulse(pulse)
 	if bool(pulse.get("succeeded", false)):
-		_audio.play_tap()
+		if bool(pulse.get("is_perfect", false)):
+			_audio.play_perfect_bounce()
+		else:
+			_audio.play_tap()
 	_refresh_ui()
 
 
-func _on_upgrade_requested(upgrade_key: String) -> void:
+func _on_upgrade_requested(upgrade_key: String, bulk_mode: int = 1) -> void:
 	if _sim == null:
 		return
-	if _sim.buy_upgrade(upgrade_key):
+	var bought: int = _sim.buy_upgrade_bulk(upgrade_key, bulk_mode)
+	if bought > 0:
 		_audio.play_upgrade()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(hud, 0.0)
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_refresh_ui(hud)
 		_save_game()
+
+
+func _on_bulk_mode_changed(_bulk_mode: int) -> void:
+	if _sim != null and _store_window != null and _store_window.is_open():
+		_sync_store_window(_sim.get_hud_snapshot())
+
+
+func _on_auto_buyer_toggled(enabled: bool) -> void:
+	if _sim == null:
+		return
+	_sim.set_auto_buyer_enabled(enabled)
+	_save_game()
 
 
 func _on_prestige_requested() -> void:
@@ -624,10 +778,10 @@ func _on_prestige_requested() -> void:
 		return
 	var earned: int = _sim.trigger_prestige()
 	if earned > 0:
-		_audio.play_upgrade()
+		_audio.play_prestige_chord()
 		_arena.clear_effects()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(hud, 0.0)
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(hud, 0.0)
 		_refresh_ui(hud)
 		_save_game()
@@ -639,7 +793,7 @@ func _on_prestige_upgrade_requested(key: String) -> void:
 	if _sim.buy_prestige_upgrade(key):
 		_audio.play_upgrade()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(hud, 0.0)
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_refresh_ui(hud)
 		_save_game()
 
@@ -664,7 +818,7 @@ func _on_reset_confirmed() -> void:
 		_sim.reset_sim()
 		_arena.clear_effects()
 		var hud: Dictionary = _sim.get_hud_snapshot()
-		_arena.update_state(hud, 0.0)
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_sync_backdrop_uniforms(hud, 0.0)
 		_refresh_ui(hud)
 		_save_game()
@@ -673,7 +827,8 @@ func _on_reset_confirmed() -> void:
 func _save_game() -> void:
 	if _sim == null:
 		return
-	var json_str: String = _sim.save_json()
+	var now_ts := int(Time.get_unix_time_from_system())
+	var json_str: String = _sim.save_json_at(now_ts)
 	if json_str.is_empty():
 		return
 	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
@@ -691,6 +846,18 @@ func _load_game() -> void:
 	if file != null:
 		var content := file.get_as_text()
 		_sim.load_or_default_json(content)
+		var now_ts := int(Time.get_unix_time_from_system())
+		var report: Dictionary = _sim.claim_offline_earnings(now_ts)
+		var gained := float(report.get("energy_gained", 0.0))
+		var elapsed := int(report.get("elapsed_secs", 0))
+		if gained > 0.0 and elapsed > 0 and _offline_overlay != null:
+			var mins := int(elapsed / 60)
+			var hrs := int(mins / 60)
+			var rem_mins := mins % 60
+			var dur_txt := ("%dh %dm" % [hrs, rem_mins]) if hrs > 0 else ("%dm %ds" % [mins, elapsed % 60])
+			var e_fmt := String(report.get("energy_formatted", "0"))
+			_offline_desc_label.text = "While you were away (%s), your automated climb harvested:\n\n+%s ⚡ ENERGY" % [dur_txt, e_fmt]
+			_offline_overlay.visible = true
 
 
 func _notification(what: int) -> void:

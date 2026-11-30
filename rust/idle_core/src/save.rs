@@ -1,11 +1,13 @@
-//! Versioned JSON save/load schema and validation.
+//! Versioned JSON save/load schema and validation (v5 with seamless v4 migration).
 
 use serde::{Deserialize, Serialize};
 
 use crate::physics::ChamberMode;
 
 /// Current save schema version.
-pub const SAVE_VERSION: u32 = 4;
+pub const SAVE_VERSION: u32 = 5;
+/// Previous save schema version supported for automatic migration.
+pub const MIN_SUPPORTED_SAVE_VERSION: u32 = 4;
 
 /// Versioned snapshot of persistent simulation state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,12 +26,34 @@ pub struct SaveData {
     pub impact_value: u32,
     pub auto_pulse: u32,
     pub booster_rocket: u32,
+    #[serde(default)]
+    pub stage_two_booster: u32,
+    #[serde(default)]
+    pub orbital_drones: u32,
     pub starlight_shards: u64,
     pub prestige_count: u32,
     pub warp_thrust: u32,
     pub starlight_yield: u32,
     pub hyper_core: u32,
     pub meteor_mastery: u32,
+    #[serde(default)]
+    pub auto_buyer: u32,
+    #[serde(default)]
+    pub auto_buyer_enabled: bool,
+    #[serde(default)]
+    pub perfect_bounces_total: u64,
+    #[serde(default)]
+    pub total_rings_collected: u64,
+    #[serde(default)]
+    pub best_streak: u32,
+    #[serde(default)]
+    pub best_meteor_mult: f64,
+    #[serde(default)]
+    pub unlocked_milestones: Vec<String>,
+    #[serde(default)]
+    pub last_saved_unix_secs: u64,
+    #[serde(default)]
+    pub last_eps_snapshot: f64,
 }
 
 impl SaveData {
@@ -38,13 +62,14 @@ impl SaveData {
         serde_json::to_string(self).map_err(|err| format!("Failed to serialize save data: {err}"))
     }
 
-    /// Parses JSON, rejects unsupported versions, and clamps unsafe values.
+    /// Parses JSON, migrates v4 -> v5 seamlessly, rejects older/future versions, and sanitizes values.
     pub fn from_json(json: &str) -> Result<Self, String> {
         let mut data: SaveData =
             serde_json::from_str(json).map_err(|err| format!("Invalid save JSON: {err}"))?;
-        if data.version != SAVE_VERSION {
+        if data.version < MIN_SUPPORTED_SAVE_VERSION || data.version > SAVE_VERSION {
             return Err(format!("Unsupported save version: {}", data.version));
         }
+        data.version = SAVE_VERSION;
         data.sanitize();
         Ok(data)
     }
@@ -56,6 +81,12 @@ impl SaveData {
         self.run_best_altitude = sanitize_non_negative_f64(self.run_best_altitude);
         self.best_altitude =
             sanitize_non_negative_f64(self.best_altitude).max(self.run_best_altitude);
+        self.best_meteor_mult = sanitize_non_negative_f64(self.best_meteor_mult).max(1.0);
+        self.last_eps_snapshot = sanitize_non_negative_f64(self.last_eps_snapshot);
+        self.auto_buyer = self.auto_buyer.min(1);
+        if self.auto_buyer == 0 {
+            self.auto_buyer_enabled = false;
+        }
     }
 }
 

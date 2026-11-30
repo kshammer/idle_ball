@@ -2,6 +2,7 @@ shader_type canvas_item;
 
 uniform float time_scale : hint_range(0.1, 2.0) = 1.0;
 uniform float altitude_norm : hint_range(0.0, 1.0) = 0.0;
+uniform float zone_level : hint_range(0.0, 8.0) = 0.0;
 uniform float ground_screens : hint_range(0.0, 20.0) = 0.0;
 uniform float parallax_scroll = 0.0;
 
@@ -99,6 +100,46 @@ void fragment() {
 	float above_horizon = 1.0 - smoothstep(horizon_y - 0.025, horizon_y, uv.y);
 	float sun_mask = disc_edge * stripe_mask * above_horizon;
 	sky = mix(sky, sun_col, sun_mask * 0.30);
+
+	// 3b. Calm, Stationary Atmospheric Sky Zone Landmarks (zero bobbing, soft pastel contrast)
+	// Zone 1+ (Sunset Cloudline): soft velvety silhouette cloud banks resting near the horizon
+	float cloud_vis = smoothstep(0.4, 1.2, zone_level) * (1.0 - smoothstep(3.2, 4.5, zone_level));
+	if (cloud_vis > 0.001) {
+		float cx = uv.x * 3.2 + t * 0.012;
+		float hill_a = 0.036 * sin(cx * 2.1) + 0.022 * cos(cx * 3.7 + 1.2);
+		float hill_b = 0.026 * sin(cx * 2.9 - 0.8) + 0.016 * cos(cx * 5.1);
+		float cloud_top_a = horizon_y - 0.065 + hill_a;
+		float cloud_top_b = horizon_y - 0.035 + hill_b;
+		float mask_a = smoothstep(cloud_top_a - 0.025, cloud_top_a + 0.025, uv.y) * above_horizon;
+		float mask_b = smoothstep(cloud_top_b - 0.020, cloud_top_b + 0.020, uv.y) * above_horizon;
+		sky = mix(sky, vec3(0.24, 0.12, 0.30), mask_a * 0.28 * cloud_vis);
+		sky = mix(sky, vec3(0.36, 0.16, 0.36), mask_b * 0.26 * cloud_vis);
+	}
+
+	// Zone 4+ (Lunar Horizon): serene distant pastel crescent moon high in upper-left sky
+	float moon_vis = smoothstep(3.3, 4.2, zone_level);
+	if (moon_vis > 0.001) {
+		vec2 moon_c = vec2(0.20, 0.20);
+		vec2 moon_d = (uv - moon_c) * vec2(1.0, 1.72);
+		float md = length(moon_d);
+		float cut_d = length(moon_d - vec2(0.026, -0.012));
+		float moon_body = 1.0 - smoothstep(0.052, 0.060, md);
+		float moon_cut = 1.0 - smoothstep(0.044, 0.056, cut_d);
+		float crescent = clamp(moon_body - moon_cut * 0.88, 0.0, 1.0);
+		float moon_halo = exp(-md * md * 90.0) * 0.16;
+		sky += vec3(0.76, 0.86, 0.98) * moon_halo * moon_vis;
+		sky = mix(sky, vec3(0.92, 0.90, 0.98), crescent * 0.52 * moon_vis);
+	}
+
+	// Zone 5+ (Deep Nebula): ultra-gentle pastel aurora curtain high in the twilight sky
+	float aurora_vis = smoothstep(4.4, 5.4, zone_level);
+	if (aurora_vis > 0.001) {
+		float ribbon_y = 0.24 + 0.045 * sin(uv.x * 4.2 + t * 0.08) + 0.02 * cos(uv.x * 7.0 - t * 0.05);
+		float dist_r = abs(uv.y - ribbon_y);
+		float band = exp(-dist_r * dist_r * 160.0);
+		vec3 aurora_col = mix(vec3(0.30, 0.78, 0.86), vec3(0.84, 0.44, 0.78), 0.5 + 0.5 * sin(uv.x * 3.14159 + t * 0.07));
+		sky += aurora_col * band * 0.18 * aurora_vis;
+	}
 
 	// 4. Grounded, Stationary 3D Lo-Fi Perspective Grid (no conflicting treadmill Z-scroll!)
 	float ground_dy = max(uv.y - horizon_y, 0.004);

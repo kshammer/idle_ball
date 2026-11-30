@@ -1,8 +1,8 @@
 use godot::prelude::*;
 use idle_core::{
-    ChamberMode, LandingEvent, PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent,
-    Simulation, UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number,
-    format_rate,
+    BulkMode, ChamberMode, LandingEvent, MilestoneUnlockEvent, MilestoneView, PeakEvent,
+    PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, RingCollectEvent, Simulation, SkyRingView,
+    UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number, format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -30,7 +30,7 @@ impl INode for IdleSim {
 
 #[godot_api]
 impl IdleSim {
-    /// Advances the simulation by `dt` seconds and returns landing, peak, auto-pulse, and zone-unlock events.
+    /// Advances the simulation by `dt` seconds and returns landing, peak, ring, milestone, and zone events.
     #[func]
     pub fn step_sim(&mut self, dt: f64) -> VarDictionary {
         let output = self.sim.step(dt as f32);
@@ -43,16 +43,32 @@ impl IdleSim {
             .iter()
             .map(zone_unlock_to_dict)
             .collect();
+        let rings: Array<VarDictionary> = output.rings.iter().map(ring_event_to_dict).collect();
+        let milestones: Array<VarDictionary> = output
+            .milestones
+            .iter()
+            .map(milestone_unlock_to_dict)
+            .collect();
+        let auto_bought: Array<GString> = output
+            .auto_bought
+            .iter()
+            .map(|id| GString::from(id.as_key()))
+            .collect();
 
         vdict! {
             "landings" => &landings,
             "peaks" => &peaks,
             "auto_pulses" => &auto_pulses,
             "zone_unlocks" => &zone_unlocks,
+            "rings" => &rings,
+            "milestones" => &milestones,
+            "auto_bought" => &auto_bought,
+            "rocket_ignited" => output.rocket_ignited,
+            "stage_two_ignited" => output.stage_two_ignited,
         }
     }
 
-    /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
+    /// Spends 1 Charge to boost the orb upward (scoring Perfect Bounce during trampoline sweet spot).
     #[func]
     pub fn tap(&mut self) -> VarDictionary {
         let ev = self.sim.tap();
@@ -68,7 +84,22 @@ impl IdleSim {
         self.sim.buy_upgrade(id)
     }
 
-    /// Returns a dictionary containing HUD metrics, orb state, and formatted labels.
+    /// Attempts to purchase upgrades in bulk (`mode`: 1 = x1, 10 = x10, 0 = MAX). Returns levels bought.
+    #[func]
+    pub fn buy_upgrade_bulk(&mut self, key: GString, mode: i64) -> i64 {
+        let Some(id) = UpgradeId::from_key(&key.to_string()) else {
+            return 0;
+        };
+        i64::from(self.sim.buy_upgrade_bulk(id, BulkMode::from_i64(mode)))
+    }
+
+    /// Toggles the prestige Quantum Broker auto-buyer on/off.
+    #[func]
+    pub fn set_auto_buyer_enabled(&mut self, enabled: bool) {
+        self.sim.set_auto_buyer_enabled(enabled);
+    }
+
+    /// Returns a dictionary containing HUD metrics, orb state, zone progress, streak, and formatted labels.
     #[func]
     pub fn get_hud_snapshot(&self) -> VarDictionary {
         let orb = self.sim.orb();
@@ -83,6 +114,16 @@ impl IdleSim {
         let next_zone_alt_fmt =
             next_zone.map_or_else(String::new, |z| format_altitude(z.min_altitude));
 
+        let zone_progress_frac = match next_zone {
+            Some(nz) => {
+                let span = (nz.min_altitude - zone.min_altitude).max(1.0);
+                ((orb.best_altitude - zone.min_altitude) / span).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        };
+        let prestige_progress_frac =
+            (self.sim.run_best_altitude() / idle_core::PRESTIGE_MIN_ALTITUDE).clamp(0.0, 1.0);
+
         vdict! {
             "energy" => energy,
             "energy_formatted" => format_number(energy).as_str(),
@@ -90,6 +131,7 @@ impl IdleSim {
             "total_energy_formatted" => format_number(total_energy).as_str(),
             "energy_per_sec" => energy_per_sec,
             "eps_formatted" => format_rate(energy_per_sec).as_str(),
+            "drone_eps" => self.sim.drone_eps(),
             "total_bounces" => i64::try_from(self.sim.total_bounces()).unwrap_or(i64::MAX),
             "chamber_mode" => chamber_mode,
             "altitude" => orb.altitude,
@@ -105,14 +147,25 @@ impl IdleSim {
             "boost" => f64::from(orb.boost),
             "trampoline_level" => i64::from(self.sim.trampoline_level()),
             "trampoline_flex" => f64::from(self.sim.trampoline_flex()),
-            "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
-            "affordable_count" => i64::from(self.sim.affordable_upgrade_count()),
             "trampoline_contact" => f64::from(orb.trampoline_contact),
+            "trampoline_perfect_window" => self.sim.trampoline_perfect_window(),
             "squash_x" => f64::from(orb.squash_x),
             "rocket_burn_remaining" => f64::from(orb.rocket_burn_remaining),
             "rocket_burn_duration" => f64::from(orb.rocket_burn_duration),
+            "stage_two_active" => orb.stage_two_active,
             "meteor_intensity" => f64::from(orb.meteor_intensity),
+            "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
             "booster_rocket_level" => i64::from(self.sim.booster_rocket_level()),
+            "orbital_drones_level" => i64::from(self.sim.orbital_drones_level()),
+            "stage_two_level" => i64::from(self.sim.stage_two_level()),
+            "bounce_streak" => i64::from(self.sim.bounce_streak()),
+            "combo_multiplier" => self.sim.combo_multiplier(),
+            "milestone_multiplier" => self.sim.milestone_energy_multiplier(),
+            "unlocked_milestone_count" => self.sim.unlocked_milestone_count() as i64,
+            "total_milestone_count" => idle_core::MilestoneId::ALL.len() as i64,
+            "auto_buyer_owned" => self.sim.auto_buyer_owned(),
+            "auto_buyer_enabled" => self.sim.auto_buyer_enabled(),
+            "affordable_count" => i64::from(self.sim.affordable_upgrade_count()),
             "run_best_altitude" => self.sim.run_best_altitude(),
             "run_best_altitude_formatted" => format_altitude(self.sim.run_best_altitude()).as_str(),
             "zone_index" => zone.index as i64,
@@ -121,6 +174,8 @@ impl IdleSim {
             "next_zone_name" => next_zone.map_or("", |z| z.name),
             "next_zone_altitude" => next_zone.map_or(-1.0, |z| z.min_altitude),
             "next_zone_altitude_formatted" => next_zone_alt_fmt.as_str(),
+            "zone_progress_frac" => zone_progress_frac,
+            "prestige_progress_frac" => prestige_progress_frac,
             "starlight_shards" => self.sim.starlight_shards() as i64,
             "starlight_shards_formatted" => format_number(self.sim.starlight_shards() as f64).as_str(),
             "prestige_count" => i64::from(self.sim.prestige_count()),
@@ -137,10 +192,20 @@ impl IdleSim {
         }
     }
 
-    /// Returns UI snapshot dictionaries for all upgrades in canonical order.
+    /// Returns UI snapshot dictionaries for all run upgrades (`x1` mode).
     #[func]
     pub fn get_upgrades(&self) -> Array<VarDictionary> {
-        self.sim.upgrades().iter().map(upgrade_to_dict).collect()
+        self.get_upgrades_for_bulk(1)
+    }
+
+    /// Returns UI snapshot dictionaries for all run upgrades quoted for `mode` (`1`, `10`, or `0` = MAX).
+    #[func]
+    pub fn get_upgrades_for_bulk(&self, mode: i64) -> Array<VarDictionary> {
+        self.sim
+            .upgrades_for_bulk(BulkMode::from_i64(mode))
+            .iter()
+            .map(upgrade_to_dict)
+            .collect()
     }
 
     /// Returns UI snapshot dictionaries for all permanent prestige upgrades in canonical order.
@@ -151,6 +216,22 @@ impl IdleSim {
             .iter()
             .map(prestige_upgrade_to_dict)
             .collect()
+    }
+
+    /// Returns UI snapshot dictionaries for all 10 permanent achievement milestones.
+    #[func]
+    pub fn get_milestones(&self) -> Array<VarDictionary> {
+        self.sim
+            .milestones()
+            .iter()
+            .map(milestone_to_dict)
+            .collect()
+    }
+
+    /// Returns floating Sky Rings and whether each has been collected on the current arc.
+    #[func]
+    pub fn get_sky_rings(&self) -> Array<VarDictionary> {
+        self.sim.sky_rings().iter().map(sky_ring_to_dict).collect()
     }
 
     /// Attempts to purchase one level of the permanent prestige upgrade identified by `key`.
@@ -172,6 +253,25 @@ impl IdleSim {
     #[func]
     pub fn save_json(&self) -> GString {
         GString::from(&self.sim.to_save_json().unwrap_or_default())
+    }
+
+    /// Serializes simulation state stamped with current Unix timestamp (seconds) for offline earnings.
+    #[func]
+    pub fn save_json_at(&self, now_unix_secs: i64) -> GString {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        GString::from(&self.sim.to_save_json_at(ts).unwrap_or_default())
+    }
+
+    /// Computes and awards offline idle earnings since the loaded save timestamp.
+    #[func]
+    pub fn claim_offline_earnings(&mut self, now_unix_secs: i64) -> VarDictionary {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        let report = self.sim.claim_offline_earnings(ts);
+        vdict! {
+            "elapsed_secs" => report.elapsed_secs as i64,
+            "energy_gained" => report.energy_gained,
+            "energy_formatted" => format_number(report.energy_gained).as_str(),
+        }
     }
 
     /// Restores simulation state from versioned JSON; returns `false` on error without mutating state.
@@ -231,6 +331,44 @@ fn zone_unlock_to_dict(zone: &ZoneUnlockEvent) -> VarDictionary {
     }
 }
 
+fn ring_event_to_dict(ring: &RingCollectEvent) -> VarDictionary {
+    vdict! {
+        "ring_index" => ring.ring_index as i64,
+        "altitude" => ring.altitude,
+        "energy_gained" => ring.energy_gained,
+        "energy_label" => format_gain_label(ring.energy_gained).as_str(),
+        "charge_refilled" => ring.charge_refilled,
+    }
+}
+
+fn sky_ring_to_dict(ring: &SkyRingView) -> VarDictionary {
+    vdict! {
+        "index" => ring.index as i64,
+        "altitude" => ring.altitude,
+        "collected" => ring.collected,
+    }
+}
+
+fn milestone_unlock_to_dict(m: &MilestoneUnlockEvent) -> VarDictionary {
+    vdict! {
+        "key" => m.id.as_key(),
+        "name" => m.name,
+        "bonus_pct" => i64::from(m.bonus_pct),
+    }
+}
+
+fn milestone_to_dict(m: &MilestoneView) -> VarDictionary {
+    vdict! {
+        "key" => m.key,
+        "name" => m.name,
+        "description" => m.description,
+        "bonus_label" => m.bonus_label.as_str(),
+        "progress_label" => m.progress_label.as_str(),
+        "progress_frac" => m.progress_frac,
+        "unlocked" => m.unlocked,
+    }
+}
+
 fn peak_to_dict(peak: &PeakEvent) -> VarDictionary {
     vdict! {
         "altitude" => peak.altitude,
@@ -245,6 +383,7 @@ fn pulse_to_dict(pulse: &PulseEvent) -> VarDictionary {
         "energy_gained" => pulse.energy_gained,
         "energy_label" => format_gain_label(pulse.energy_gained).as_str(),
         "is_auto" => pulse.is_auto,
+        "is_perfect" => pulse.is_perfect,
         "charge_remaining" => pulse.charge_remaining,
         "succeeded" => pulse.succeeded,
     }
@@ -259,6 +398,7 @@ fn upgrade_to_dict(upgrade: &UpgradeView) -> VarDictionary {
         "max_level" => upgrade.max_level.map_or(-1, i64::from),
         "cost" => upgrade.cost,
         "cost_formatted" => upgrade.cost_formatted.as_str(),
+        "bulk_count" => i64::from(upgrade.bulk_count),
         "effect_label" => upgrade.effect_label.as_str(),
         "can_afford" => upgrade.can_afford,
         "is_maxed" => upgrade.is_maxed,
@@ -272,17 +412,16 @@ fn prestige_upgrade_to_dict(upgrade: &PrestigeUpgradeView) -> VarDictionary {
         "name" => upgrade.name,
         "description" => upgrade.description,
         "level" => i64::from(upgrade.level),
+        "max_level" => upgrade.max_level.map_or(-1, i64::from),
         "cost_shards" => upgrade.cost_shards as i64,
         "cost_formatted" => upgrade.cost_formatted.as_str(),
         "effect_label" => upgrade.effect_label.as_str(),
         "can_afford" => upgrade.can_afford,
+        "is_maxed" => upgrade.is_maxed,
     }
 }
 
 /// Formats an energy gain magnitude without a leading `+`.
-///
-/// Values strictly below `10.0` with a non-zero tenth place display one decimal
-/// place (e.g. `2.5`); whole numbers and larger values delegate to `format_number`.
 pub fn format_gain(value: f64) -> String {
     if !value.is_finite() || value <= 0.0 || value >= 10.0 {
         return format_number(value);

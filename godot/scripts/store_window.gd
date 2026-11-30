@@ -1,7 +1,9 @@
 class_name StoreWindow
 extends Control
 
-signal upgrade_selected(key: String)
+signal upgrade_selected(key: String, bulk_mode: int)
+signal bulk_mode_changed(bulk_mode: int)
+signal auto_buyer_toggled(enabled: bool)
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
 signal closed()
@@ -9,6 +11,9 @@ signal closed()
 var _ui_built: bool = false
 var _active_tab: String = "upgrades"
 var _prestige_highlight: bool = false
+var _bulk_mode: int = 1 # 1 = x1, 10 = x10, 0 = MAX
+var _auto_buyer_owned: bool = false
+var _auto_buyer_enabled: bool = false
 
 var _backdrop: ColorRect
 var _modal_panel: PanelContainer
@@ -17,11 +22,21 @@ var _close_button: Button
 
 var _upgrades_tab_button: Button
 var _prestige_tab_button: Button
+var _milestones_tab_button: Button
 var _tab_upgrades_active: StyleBoxFlat
 var _tab_prestige_active: StyleBoxFlat
+var _tab_milestones_active: StyleBoxFlat
 var _tab_inactive: StyleBoxFlat
 var _tab_prestige_alert: StyleBoxFlat
 
+var _upgrades_section: VBoxContainer
+var _bulk_btn_1: Button
+var _bulk_btn_10: Button
+var _bulk_btn_max: Button
+var _auto_buyer_button: Button
+var _pill_active_style: StyleBoxFlat
+var _pill_inactive_style: StyleBoxFlat
+var _pill_auto_on_style: StyleBoxFlat
 var _upgrades_pane: ScrollContainer
 var _card_list: VBoxContainer
 var _cards: Array[UpgradeCard] = []
@@ -36,6 +51,11 @@ var _prestige_btn_hover: StyleBoxFlat
 var _prestige_btn_pressed: StyleBoxFlat
 var _prestige_btn_disabled: StyleBoxFlat
 var _prestige_cards: Array[UpgradeCard] = []
+
+var _milestones_pane: ScrollContainer
+var _milestones_vbox: VBoxContainer
+var _milestone_summary_label: Label
+var _milestone_rows: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -61,14 +81,14 @@ func _ensure_ui() -> void:
 	_backdrop.gui_input.connect(_on_backdrop_gui_input)
 	add_child(_backdrop)
 
-	# Centered frosted-glass modal (~90% width, ~78% height)
+	# Centered frosted-glass modal
 	_modal_panel = PanelContainer.new()
 	_modal_panel.name = "StoreModalPanel"
 	_modal_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal_panel.anchor_left = 0.05
 	_modal_panel.anchor_right = 0.95
-	_modal_panel.anchor_top = 0.11
-	_modal_panel.anchor_bottom = 0.89
+	_modal_panel.anchor_top = 0.09
+	_modal_panel.anchor_bottom = 0.91
 	_modal_panel.offset_left = 0.0
 	_modal_panel.offset_right = 0.0
 	_modal_panel.offset_top = 0.0
@@ -76,11 +96,11 @@ func _ensure_ui() -> void:
 	_modal_panel.custom_minimum_size = Vector2(460, 560)
 
 	var panel_style := _make_box_style(
-		Color(0.085, 0.045, 0.17, 0.94),
+		Color(0.085, 0.045, 0.17, 0.95),
 		Color(0.86, 0.44, 0.72, 0.50),
 		28,
-		26,
-		24
+		24,
+		22
 	)
 	panel_style.shadow_color = Color(0.02, 0.0, 0.08, 0.65)
 	panel_style.shadow_size = 24
@@ -88,7 +108,7 @@ func _ensure_ui() -> void:
 	add_child(_modal_panel)
 
 	var root_vbox := VBoxContainer.new()
-	root_vbox.add_theme_constant_override("separation", 16)
+	root_vbox.add_theme_constant_override("separation", 14)
 	_modal_panel.add_child(root_vbox)
 
 	# Header bar: Title + Live Energy pill + Close button
@@ -100,9 +120,9 @@ func _ensure_ui() -> void:
 	title.text = "C O S M I C   S T O R E"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	title.add_theme_font_size_override("font_size", 28)
+	title.add_theme_font_size_override("font_size", 26)
 	title.add_theme_color_override("font_color", Color(0.98, 0.92, 1.0, 1.0))
-	title.add_theme_color_override("font_shadow_color", Color(1.0, 0.18, 0.62, 0.45))
+	title.add_theme_color_override("font_shadow_color", Color(1.0, 0.18, 0.62, 0.40))
 	title.add_theme_constant_override("shadow_offset_y", 2)
 	header.add_child(title)
 
@@ -127,7 +147,7 @@ func _ensure_ui() -> void:
 	_close_button = Button.new()
 	_close_button.name = "CloseStoreButton"
 	_close_button.text = "✕"
-	_close_button.custom_minimum_size = Vector2(54, 54)
+	_close_button.custom_minimum_size = Vector2(52, 52)
 	_close_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_close_button.focus_mode = Control.FOCUS_NONE
 	_close_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -139,24 +159,29 @@ func _ensure_ui() -> void:
 	_close_button.pressed.connect(close_store)
 	header.add_child(_close_button)
 
-	# 2-tab bar directly below the Store header: UPGRADES | PRESTIGE
+	# 3-tab bar: UPGRADES | PRESTIGE | MILESTONES
 	var tab_bar := HBoxContainer.new()
 	tab_bar.name = "StoreTabBar"
-	tab_bar.add_theme_constant_override("separation", 12)
+	tab_bar.add_theme_constant_override("separation", 10)
 	root_vbox.add_child(tab_bar)
 
-	_tab_upgrades_active = _make_box_style(Color(0.10, 0.22, 0.34, 0.94), Color(0.46, 0.88, 0.94, 0.88), 14, 16, 10)
-	_tab_prestige_active = _make_box_style(Color(0.24, 0.11, 0.28, 0.94), Color(0.96, 0.78, 0.50, 0.92), 14, 16, 10)
-	_tab_inactive = _make_box_style(Color(0.09, 0.04, 0.18, 0.76), Color(0.56, 0.36, 0.74, 0.42), 14, 16, 10)
-	_tab_prestige_alert = _make_box_style(Color(0.18, 0.09, 0.24, 0.90), Color(0.96, 0.78, 0.50, 0.88), 14, 16, 10)
+	_tab_upgrades_active = _make_box_style(Color(0.10, 0.22, 0.34, 0.94), Color(0.46, 0.88, 0.94, 0.88), 14, 10, 10)
+	_tab_prestige_active = _make_box_style(Color(0.24, 0.11, 0.28, 0.94), Color(0.96, 0.78, 0.50, 0.92), 14, 10, 10)
+	_tab_milestones_active = _make_box_style(Color(0.16, 0.11, 0.32, 0.94), Color(0.76, 0.62, 0.98, 0.90), 14, 10, 10)
+	_tab_inactive = _make_box_style(Color(0.09, 0.04, 0.18, 0.76), Color(0.56, 0.36, 0.74, 0.42), 14, 10, 10)
+	_tab_prestige_alert = _make_box_style(Color(0.18, 0.09, 0.24, 0.90), Color(0.96, 0.78, 0.50, 0.88), 14, 10, 10)
 
-	_upgrades_tab_button = _make_tab_button("UpgradesTabButton", "U P G R A D E S")
+	_upgrades_tab_button = _make_tab_button("UpgradesTabButton", "UPGRADES")
 	_upgrades_tab_button.pressed.connect(func() -> void: set_tab("upgrades"))
 	tab_bar.add_child(_upgrades_tab_button)
 
-	_prestige_tab_button = _make_tab_button("PrestigeTabButton", "P R E S T I G E")
+	_prestige_tab_button = _make_tab_button("PrestigeTabButton", "PRESTIGE")
 	_prestige_tab_button.pressed.connect(func() -> void: set_tab("prestige"))
 	tab_bar.add_child(_prestige_tab_button)
+
+	_milestones_tab_button = _make_tab_button("MilestonesTabButton", "MILESTONES")
+	_milestones_tab_button.pressed.connect(func() -> void: set_tab("milestones"))
+	tab_bar.add_child(_milestones_tab_button)
 
 	# Soft pastel aqua-to-rose divider rule
 	var div_grad := Gradient.new()
@@ -175,23 +200,67 @@ func _ensure_ui() -> void:
 	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_vbox.add_child(divider)
 
-	# UPGRADES pane: Scrollable list of UpgradeCard rows
+	# UPGRADES section: Bulk-Buy Bar (x1 / x10 / MAX + optional Auto-Buy toggle) + Scrollable Cards
+	_upgrades_section = VBoxContainer.new()
+	_upgrades_section.name = "UpgradesSection"
+	_upgrades_section.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_upgrades_section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrades_section.add_theme_constant_override("separation", 12)
+	root_vbox.add_child(_upgrades_section)
+
+	_pill_active_style = _make_box_style(Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92), 12, 16, 6)
+	_pill_inactive_style = _make_box_style(Color(0.09, 0.04, 0.19, 0.80), Color(0.50, 0.32, 0.68, 0.44), 12, 16, 6)
+	_pill_auto_on_style = _make_box_style(Color(0.24, 0.12, 0.32, 0.95), Color(0.96, 0.78, 0.50, 0.92), 12, 16, 6)
+
+	var bulk_row := HBoxContainer.new()
+	bulk_row.name = "BulkBuyBar"
+	bulk_row.add_theme_constant_override("separation", 8)
+	_upgrades_section.add_child(bulk_row)
+
+	var buy_lbl := Label.new()
+	buy_lbl.text = "BUY:"
+	buy_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	buy_lbl.add_theme_font_size_override("font_size", 17)
+	buy_lbl.add_theme_color_override("font_color", Color(0.80, 0.76, 0.92, 0.88))
+	bulk_row.add_child(buy_lbl)
+
+	_bulk_btn_1 = _make_small_pill("BulkX1Button", "×1")
+	_bulk_btn_1.pressed.connect(func() -> void: set_bulk_mode(1))
+	bulk_row.add_child(_bulk_btn_1)
+
+	_bulk_btn_10 = _make_small_pill("BulkX10Button", "×10")
+	_bulk_btn_10.pressed.connect(func() -> void: set_bulk_mode(10))
+	bulk_row.add_child(_bulk_btn_10)
+
+	_bulk_btn_max = _make_small_pill("BulkMaxButton", "MAX")
+	_bulk_btn_max.pressed.connect(func() -> void: set_bulk_mode(0))
+	bulk_row.add_child(_bulk_btn_max)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bulk_row.add_child(spacer)
+
+	_auto_buyer_button = _make_small_pill("AutoBuyerToggle", "AUTO-BUY: OFF")
+	_auto_buyer_button.visible = false
+	_auto_buyer_button.pressed.connect(_on_auto_buyer_pressed)
+	bulk_row.add_child(_auto_buyer_button)
+
 	_upgrades_pane = ScrollContainer.new()
 	_upgrades_pane.name = "UpgradeScroll"
 	_upgrades_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_upgrades_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_upgrades_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root_vbox.add_child(_upgrades_pane)
+	_upgrades_section.add_child(_upgrades_pane)
 
 	_card_list = VBoxContainer.new()
 	_card_list.name = "UpgradeCardList"
 	_card_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_card_list.add_theme_constant_override("separation", 16)
+	_card_list.add_theme_constant_override("separation", 14)
 	_upgrades_pane.add_child(_card_list)
 
-	_sync_card_count(6)
+	_sync_card_count(8)
 
-	# PRESTIGE pane: Horizon Shift Card + 4 Permanent Starlight UpgradeCards
+	# PRESTIGE pane: Horizon Shift Card + Permanent Starlight UpgradeCards
 	_prestige_pane = ScrollContainer.new()
 	_prestige_pane.name = "PrestigeScroll"
 	_prestige_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -203,12 +272,51 @@ func _ensure_ui() -> void:
 	_prestige_vbox = VBoxContainer.new()
 	_prestige_vbox.name = "PrestigeCardList"
 	_prestige_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_prestige_vbox.add_theme_constant_override("separation", 16)
+	_prestige_vbox.add_theme_constant_override("separation", 14)
 	_prestige_pane.add_child(_prestige_vbox)
 
 	_prestige_vbox.add_child(_build_horizon_shift_card())
-	_sync_prestige_card_count(4)
+	_sync_prestige_card_count(5)
+
+	# MILESTONES pane: Permanent bonus summary + 10 achievement cards
+	_milestones_pane = ScrollContainer.new()
+	_milestones_pane.name = "MilestonesScroll"
+	_milestones_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_milestones_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_milestones_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_milestones_pane.visible = false
+	root_vbox.add_child(_milestones_pane)
+
+	_milestones_vbox = VBoxContainer.new()
+	_milestones_vbox.name = "MilestoneList"
+	_milestones_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_milestones_vbox.add_theme_constant_override("separation", 12)
+	_milestones_pane.add_child(_milestones_vbox)
+
+	_milestones_vbox.add_child(_build_milestone_summary_banner())
+	_refresh_bulk_styles()
 	_refresh_tab_styles()
+
+
+func _build_milestone_summary_banner() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "MilestoneSummaryBanner"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.14, 0.08, 0.26, 0.92),
+		Color(0.76, 0.62, 0.98, 0.68),
+		18,
+		20,
+		14
+	))
+	_milestone_summary_label = Label.new()
+	_milestone_summary_label.name = "MilestoneSummaryLabel"
+	_milestone_summary_label.text = "MILESTONES 0 / 10  •  PERMANENT BONUS: 1.00x ENERGY"
+	_milestone_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_milestone_summary_label.add_theme_font_size_override("font_size", 18)
+	_milestone_summary_label.add_theme_color_override("font_color", Color(0.94, 0.88, 1.0, 0.96))
+	panel.add_child(_milestone_summary_label)
+	return panel
 
 
 func _build_horizon_shift_card() -> PanelContainer:
@@ -258,7 +366,7 @@ func _build_horizon_shift_card() -> PanelContainer:
 	shards_pill.add_child(_shards_pill_label)
 
 	var desc := Label.new()
-	desc.text = "Reset Energy & run upgrades to earn permanent Starlight Shards. Sky Zone multipliers & Lifetime Best stay unlocked!"
+	desc.text = "Reset Energy & run upgrades to earn permanent Starlight Shards. Sky Zones, Milestones & Lifetime Best stay unlocked!"
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.add_theme_font_size_override("font_size", 18)
 	desc.add_theme_color_override("font_color", Color(0.88, 0.78, 0.96, 0.90))
@@ -304,10 +412,21 @@ func _make_tab_button(node_name: String, label_text: String) -> Button:
 	btn.name = node_name
 	btn.text = label_text
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn.custom_minimum_size = Vector2(0, 50)
+	btn.custom_minimum_size = Vector2(0, 48)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.add_theme_font_size_override("font_size", 19)
+	btn.add_theme_font_size_override("font_size", 18)
+	return btn
+
+
+func _make_small_pill(node_name: String, label_text: String) -> Button:
+	var btn := Button.new()
+	btn.name = node_name
+	btn.text = label_text
+	btn.custom_minimum_size = Vector2(68, 38)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.add_theme_font_size_override("font_size", 16)
 	return btn
 
 
@@ -360,12 +479,133 @@ func _sync_prestige_card_count(target_count: int) -> void:
 		removed.queue_free()
 
 
+func _sync_milestone_rows(target_count: int) -> void:
+	while _milestone_rows.size() < target_count:
+		var panel := PanelContainer.new()
+		panel.name = "MilestoneCard%d" % _milestone_rows.size()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style := _make_box_style(
+			Color(0.10, 0.05, 0.20, 0.84),
+			Color(0.46, 0.28, 0.64, 0.50),
+			16,
+			18,
+			12
+		)
+		panel.add_theme_stylebox_override("panel", style)
+
+		var vbox := VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 6)
+		panel.add_child(vbox)
+
+		var top_row := HBoxContainer.new()
+		top_row.add_theme_constant_override("separation", 10)
+		vbox.add_child(top_row)
+
+		var name_lbl := Label.new()
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.add_theme_font_size_override("font_size", 21)
+		top_row.add_child(name_lbl)
+
+		var bonus_lbl := Label.new()
+		bonus_lbl.add_theme_font_size_override("font_size", 17)
+		top_row.add_child(bonus_lbl)
+
+		var desc_row := HBoxContainer.new()
+		desc_row.add_theme_constant_override("separation", 10)
+		vbox.add_child(desc_row)
+
+		var desc_lbl := Label.new()
+		desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		desc_lbl.add_theme_font_size_override("font_size", 16)
+		desc_lbl.add_theme_color_override("font_color", Color(0.82, 0.74, 0.92, 0.84))
+		desc_row.add_child(desc_lbl)
+
+		var prog_lbl := Label.new()
+		prog_lbl.add_theme_font_size_override("font_size", 16)
+		desc_row.add_child(prog_lbl)
+
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(0, 8)
+		bar.show_percentage = false
+		bar.min_value = 0.0
+		bar.max_value = 1.0
+		var bar_bg := StyleBoxFlat.new()
+		bar_bg.bg_color = Color(0.14, 0.07, 0.24, 0.90)
+		bar_bg.set_corner_radius_all(4)
+		var bar_fill := StyleBoxFlat.new()
+		bar_fill.bg_color = Color(0.46, 0.86, 0.92, 0.90)
+		bar_fill.set_corner_radius_all(4)
+		bar.add_theme_stylebox_override("background", bar_bg)
+		bar.add_theme_stylebox_override("fill", bar_fill)
+		vbox.add_child(bar)
+
+		_milestones_vbox.add_child(panel)
+		_milestone_rows.append({
+			"panel": panel,
+			"style": style,
+			"name_lbl": name_lbl,
+			"bonus_lbl": bonus_lbl,
+			"desc_lbl": desc_lbl,
+			"prog_lbl": prog_lbl,
+			"bar": bar,
+			"bar_fill": bar_fill,
+		})
+	while _milestone_rows.size() > target_count:
+		var removed: Dictionary = _milestone_rows.pop_back()
+		var p := removed["panel"] as Control
+		p.queue_free()
+
+
+func set_bulk_mode(mode: int) -> void:
+	_ensure_ui()
+	var norm := 0 if mode == 0 else (10 if mode == 10 else 1)
+	if _bulk_mode != norm:
+		_bulk_mode = norm
+		_refresh_bulk_styles()
+		bulk_mode_changed.emit(_bulk_mode)
+
+
+func get_bulk_mode() -> int:
+	return _bulk_mode
+
+
+func _refresh_bulk_styles() -> void:
+	if not _ui_built:
+		return
+	var entries := [
+		[_bulk_btn_1, 1],
+		[_bulk_btn_10, 10],
+		[_bulk_btn_max, 0],
+	]
+	for e in entries:
+		var btn: Button = e[0]
+		var val: int = e[1]
+		var active := (_bulk_mode == val)
+		btn.add_theme_stylebox_override("normal", _pill_active_style if active else _pill_inactive_style)
+		btn.add_theme_stylebox_override("hover", _pill_active_style)
+		btn.add_theme_stylebox_override("pressed", _pill_active_style)
+		btn.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0) if active else Color(0.76, 0.70, 0.88, 0.84))
+
+	_auto_buyer_button.visible = _auto_buyer_owned
+	if _auto_buyer_owned:
+		_auto_buyer_button.text = "AUTO-BUY: ON" if _auto_buyer_enabled else "AUTO-BUY: OFF"
+		var ab_style := _pill_auto_on_style if _auto_buyer_enabled else _pill_inactive_style
+		_auto_buyer_button.add_theme_stylebox_override("normal", ab_style)
+		_auto_buyer_button.add_theme_stylebox_override("hover", _pill_auto_on_style)
+		_auto_buyer_button.add_theme_stylebox_override("pressed", ab_style)
+		_auto_buyer_button.add_theme_color_override(
+			"font_color",
+			Color(0.99, 0.90, 0.64, 1.0) if _auto_buyer_enabled else Color(0.76, 0.70, 0.88, 0.84)
+		)
+
+
 func set_tab(tab_name: String) -> void:
 	_ensure_ui()
-	var normalized := "prestige" if tab_name == "prestige" else "upgrades"
+	var normalized := tab_name if (tab_name == "prestige" or tab_name == "milestones") else "upgrades"
 	_active_tab = normalized
-	_upgrades_pane.visible = (_active_tab == "upgrades")
+	_upgrades_section.visible = (_active_tab == "upgrades")
 	_prestige_pane.visible = (_active_tab == "prestige")
+	_milestones_pane.visible = (_active_tab == "milestones")
 	_refresh_tab_styles()
 
 
@@ -377,19 +617,27 @@ func get_active_tab() -> String:
 func _refresh_tab_styles() -> void:
 	if not _ui_built:
 		return
-	var is_upgrades := (_active_tab == "upgrades")
-	_upgrades_tab_button.add_theme_stylebox_override("normal", _tab_upgrades_active if is_upgrades else _tab_inactive)
+	var is_up := (_active_tab == "upgrades")
+	var is_pr := (_active_tab == "prestige")
+	var is_ms := (_active_tab == "milestones")
+
+	_upgrades_tab_button.add_theme_stylebox_override("normal", _tab_upgrades_active if is_up else _tab_inactive)
 	_upgrades_tab_button.add_theme_stylebox_override("hover", _tab_upgrades_active)
 	_upgrades_tab_button.add_theme_stylebox_override("pressed", _tab_upgrades_active)
-	_upgrades_tab_button.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0) if is_upgrades else Color(0.76, 0.70, 0.88, 0.84))
+	_upgrades_tab_button.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0) if is_up else Color(0.76, 0.70, 0.88, 0.84))
 
-	_prestige_tab_button.text = "P R E S T I G E  ★" if _prestige_highlight else "P R E S T I G E"
-	var p_normal := _tab_prestige_active if not is_upgrades else (_tab_prestige_alert if _prestige_highlight else _tab_inactive)
+	_prestige_tab_button.text = "PRESTIGE ★" if _prestige_highlight else "PRESTIGE"
+	var p_normal := _tab_prestige_active if is_pr else (_tab_prestige_alert if _prestige_highlight else _tab_inactive)
 	_prestige_tab_button.add_theme_stylebox_override("normal", p_normal)
 	_prestige_tab_button.add_theme_stylebox_override("hover", _tab_prestige_active)
 	_prestige_tab_button.add_theme_stylebox_override("pressed", _tab_prestige_active)
-	var p_col := Color(0.99, 0.90, 0.66, 1.0) if (not is_upgrades or _prestige_highlight) else Color(0.76, 0.70, 0.88, 0.84)
+	var p_col := Color(0.99, 0.90, 0.66, 1.0) if (is_pr or _prestige_highlight) else Color(0.76, 0.70, 0.88, 0.84)
 	_prestige_tab_button.add_theme_color_override("font_color", p_col)
+
+	_milestones_tab_button.add_theme_stylebox_override("normal", _tab_milestones_active if is_ms else _tab_inactive)
+	_milestones_tab_button.add_theme_stylebox_override("hover", _tab_milestones_active)
+	_milestones_tab_button.add_theme_stylebox_override("pressed", _tab_milestones_active)
+	_milestones_tab_button.add_theme_color_override("font_color", Color(0.95, 0.90, 1.0, 1.0) if is_ms else Color(0.76, 0.70, 0.88, 0.84))
 
 
 func open_store() -> void:
@@ -409,10 +657,19 @@ func is_open() -> bool:
 	return visible
 
 
-func update_store(hud: Dictionary, upgrades: Array, prestige_upgrades: Array = []) -> void:
+func update_store(
+	hud: Dictionary,
+	upgrades: Array,
+	prestige_upgrades: Array = [],
+	milestones: Array = []
+) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
 	_energy_pill_label.text = "%s ⚡" % energy_text
+
+	_auto_buyer_owned = bool(hud.get("auto_buyer_owned", false))
+	_auto_buyer_enabled = bool(hud.get("auto_buyer_enabled", false))
+	_refresh_bulk_styles()
 
 	_sync_card_count(upgrades.size())
 	for i in range(upgrades.size()):
@@ -449,11 +706,51 @@ func update_store(hud: Dictionary, upgrades: Array, prestige_upgrades: Array = [
 		for i in range(prestige_upgrades.size()):
 			var raw: Dictionary = prestige_upgrades[i]
 			var card_data := raw.duplicate()
-			card_data["cost_formatted"] = "%s ★" % String(raw.get("cost_formatted", "0"))
+			if not bool(raw.get("is_maxed", false)):
+				card_data["cost_formatted"] = "%s ★" % String(raw.get("cost_formatted", "0"))
 			card_data["is_unlock"] = false
-			card_data["is_maxed"] = false
-			card_data["max_level"] = -1
+			card_data["bulk_count"] = 1
 			_prestige_cards[i].update_data(card_data)
+
+	var unlocked_cnt := int(hud.get("unlocked_milestone_count", 0))
+	var total_cnt := int(hud.get("total_milestone_count", 10))
+	var m_mult := float(hud.get("milestone_multiplier", 1.0))
+	_milestone_summary_label.text = "MILESTONES %d / %d  •  PERMANENT BONUS: %.2fx ENERGY" % [unlocked_cnt, total_cnt, m_mult]
+
+	if not milestones.is_empty():
+		_sync_milestone_rows(milestones.size())
+		for i in range(milestones.size()):
+			var m: Dictionary = milestones[i]
+			var row: Dictionary = _milestone_rows[i]
+			var unlocked := bool(m.get("unlocked", false))
+			var style: StyleBoxFlat = row["style"]
+			var name_lbl: Label = row["name_lbl"]
+			var bonus_lbl: Label = row["bonus_lbl"]
+			var desc_lbl: Label = row["desc_lbl"]
+			var prog_lbl: Label = row["prog_lbl"]
+			var bar: ProgressBar = row["bar"]
+			var bar_fill: StyleBoxFlat = row["bar_fill"]
+
+			name_lbl.text = ("★ " if unlocked else "") + String(m.get("name", ""))
+			bonus_lbl.text = String(m.get("bonus_label", ""))
+			desc_lbl.text = String(m.get("description", ""))
+			prog_lbl.text = String(m.get("progress_label", ""))
+			bar.value = clampf(float(m.get("progress_frac", 0.0)), 0.0, 1.0)
+
+			if unlocked:
+				style.bg_color = Color(0.14, 0.09, 0.25, 0.92)
+				style.border_color = Color(0.96, 0.78, 0.50, 0.80)
+				name_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.62, 1.0))
+				bonus_lbl.add_theme_color_override("font_color", Color(0.50, 0.88, 0.94, 1.0))
+				prog_lbl.add_theme_color_override("font_color", Color(0.96, 0.78, 0.50, 0.96))
+				bar_fill.bg_color = Color(0.96, 0.78, 0.50, 0.92)
+			else:
+				style.bg_color = Color(0.10, 0.05, 0.20, 0.82)
+				style.border_color = Color(0.46, 0.28, 0.64, 0.46)
+				name_lbl.add_theme_color_override("font_color", Color(0.90, 0.86, 0.98, 0.92))
+				bonus_lbl.add_theme_color_override("font_color", Color(0.76, 0.68, 0.94, 0.84))
+				prog_lbl.add_theme_color_override("font_color", Color(0.50, 0.88, 0.94, 0.84))
+				bar_fill.bg_color = Color(0.46, 0.86, 0.92, 0.88)
 
 
 func get_cards() -> Array[UpgradeCard]:
@@ -466,13 +763,18 @@ func get_prestige_cards() -> Array[UpgradeCard]:
 	return _prestige_cards
 
 
+func get_milestone_count() -> int:
+	_ensure_ui()
+	return _milestone_rows.size()
+
+
 func get_prestige_button() -> Button:
 	_ensure_ui()
 	return _prestige_button
 
 
 func _on_card_purchase_requested(key: String) -> void:
-	upgrade_selected.emit(key)
+	upgrade_selected.emit(key, _bulk_mode)
 
 
 func _on_prestige_card_purchase_requested(key: String) -> void:
@@ -482,6 +784,13 @@ func _on_prestige_card_purchase_requested(key: String) -> void:
 func _on_prestige_button_pressed() -> void:
 	if not _prestige_button.disabled:
 		prestige_requested.emit()
+
+
+func _on_auto_buyer_pressed() -> void:
+	if _auto_buyer_owned:
+		_auto_buyer_enabled = not _auto_buyer_enabled
+		_refresh_bulk_styles()
+		auto_buyer_toggled.emit(_auto_buyer_enabled)
 
 
 func _on_backdrop_gui_input(event: InputEvent) -> void:

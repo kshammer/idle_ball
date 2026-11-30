@@ -164,6 +164,7 @@ func update_data(data: Dictionary) -> void:
 	var level := int(data.get("level", 0))
 	var max_level := int(data.get("max_level", -1))
 	var cost_text := String(data.get("cost_formatted", "0"))
+	var bulk_count := int(data.get("bulk_count", 1))
 
 	_name_label.text = String(data.get("name", "Upgrade"))
 	_desc_label.text = String(data.get("description", ""))
@@ -177,9 +178,11 @@ func update_data(data: Dictionary) -> void:
 		_badge_label.text = "Lv. %d" % level
 
 	if _is_maxed:
-		_action_button.text = "MAXED"
+		_action_button.text = "OWNED" if max_level == 1 else "MAXED"
 	elif _is_unlock:
 		_action_button.text = "UNLOCK\n%s" % cost_text
+	elif bulk_count > 1:
+		_action_button.text = "+%d\n%s" % [bulk_count, cost_text]
 	else:
 		_action_button.text = cost_text
 

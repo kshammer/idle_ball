@@ -1,9 +1,13 @@
 //! Unlimited-sky vertical gravity-bounce physics (real meters), coupled elastic trampoline
-//! repeat-bounce, smooth-throttle automatic booster rocket burns, meteor re-entry slam, and sky zone unlocks.
+//! repeat-bounce, smooth-throttle Stage-1 & Stage-2 booster burns, floating sky rings,
+//! meteor re-entry slam, and sky zone unlocks.
 
 use serde::{Deserialize, Serialize};
 
-use crate::economy::{BASE_MAX_CHARGE, next_sky_zone, sky_zone_for_altitude};
+use crate::economy::{
+    BASE_MAX_CHARGE, MilestoneUnlockEvent, STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone,
+    sky_zone_for_altitude,
+};
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 30.0;
@@ -13,13 +17,31 @@ pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 180.0;
 pub const GRAVITY_SCALE_EXPONENT: f64 = 0.62;
 /// Duration (seconds) of the coupled harmonic trampoline compression-and-launch contact (~4 frames at 60fps).
 pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
+/// Post-release grace window (seconds) where tapping right off the trampoline still scores a Perfect Bounce.
+pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.095;
+
+/// Altitudes (meters) of calm floating Sky Rings that refill +1 Charge and award burst Energy per arc.
+pub const SKY_RING_ALTITUDES: [f64; 16] = [
+    25.0,
+    65.0,
+    140.0,
+    300.0,
+    700.0,
+    1_600.0,
+    4_000.0,
+    10_000.0,
+    28_000.0,
+    80_000.0,
+    250_000.0,
+    1_000_000.0,
+    5_000_000.0,
+    25_000_000.0,
+    100_000_000.0,
+    1_000_000_000.0,
+];
 
 /// Returns symmetric constant-per-arc downward gravitational acceleration (`m/s^2`) for a bounce
 /// reaching `peak_altitude` meters.
-///
-/// Using the same constant gravity for rise and fall gives every bounce a clean parabolic arc
-/// (smooth float at apex, continuous acceleration all the way down) and ensures trampoline
-/// rebounds retain realistic elastic speed (`~82%..99%` of impact speed).
 pub fn arc_gravity_for_peak(peak_altitude: f64) -> f64 {
     if !peak_altitude.is_finite() || peak_altitude <= 0.0 {
         return GRAVITY;
@@ -46,7 +68,6 @@ pub fn peak_altitude_for_launch_speed(launch_speed: f64) -> f64 {
     let p = GRAVITY_SCALE_EXPONENT;
     let p1 = p + 1.0;
 
-    // Initial guess blending low-altitude linear and high-altitude asymptotic limits.
     let asymp = (target * r.powf(p)).powf(1.0 / p1);
     let mut h = target.min(asymp).max(1e-9);
     for _ in 0..16 {
@@ -90,6 +111,7 @@ pub struct OrbState {
     pub squash_x: f32,
     pub rocket_burn_remaining: f32,
     pub rocket_burn_duration: f32,
+    pub stage_two_active: bool,
     pub meteor_intensity: f32,
 }
 
@@ -108,6 +130,7 @@ impl Default for OrbState {
             squash_x: 1.0,
             rocket_burn_remaining: 0.0,
             rocket_burn_duration: 0.0,
+            stage_two_active: false,
             meteor_intensity: 0.0,
         }
     }
@@ -129,6 +152,23 @@ impl TrampolineContactState {
     pub fn is_active(self) -> bool {
         self.duration > 0.0
     }
+}
+
+/// Read-only view of a floating Sky Ring in meter space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyRingView {
+    pub index: usize,
+    pub altitude: f64,
+    pub collected: bool,
+}
+
+/// Emitted when the orb flies through a floating Sky Ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RingCollectEvent {
+    pub ring_index: usize,
+    pub altitude: f64,
+    pub energy_gained: f64,
+    pub charge_refilled: bool,
 }
 
 /// Emitted when the orb lands back on the floor or trampoline (`altitude == 0.0`).
@@ -154,6 +194,7 @@ pub struct PulseEvent {
     pub altitude: f64,
     pub energy_gained: f64,
     pub is_auto: bool,
+    pub is_perfect: bool,
     pub charge_remaining: f64,
     pub succeeded: bool,
 }
@@ -173,6 +214,11 @@ pub struct StepOutput {
     pub peaks: Vec<PeakEvent>,
     pub auto_pulses: Vec<PulseEvent>,
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
+    pub rings: Vec<RingCollectEvent>,
+    pub milestones: Vec<MilestoneUnlockEvent>,
+    pub auto_bought: Vec<UpgradeId>,
+    pub rocket_ignited: bool,
+    pub stage_two_ignited: bool,
 }
 
 /// Frame parameters for the vertical sky-climb physics step.
@@ -185,68 +231,111 @@ pub(crate) struct SkyClimbParams {
     pub booster_rocket_level: u32,
     pub rocket_accel: f64,
     pub rocket_burn_duration: f32,
+    pub stage_two_level: u32,
+    pub stage_two_accel: f64,
+    pub stage_two_burn_duration: f32,
     pub prestige_energy_multiplier: f64,
+    pub milestone_energy_multiplier: f64,
+    pub combo_multiplier: f64,
     pub meteor_mastery_level: u32,
 }
 
+/// Mutable physics-loop state bundled cleanly for `step_sky_climb`.
+pub(crate) struct SkyClimbRuntime<'a> {
+    pub arc_gravity: &'a mut f64,
+    pub contact: &'a mut TrampolineContactState,
+    pub perfect_grace_remaining: &'a mut f32,
+    pub bounce_streak: &'a mut u32,
+    pub best_streak: &'a mut u32,
+    pub peak_emitted_this_arc: &'a mut bool,
+    pub arc_beat_record: &'a mut bool,
+    pub stage_two_fired_this_arc: &'a mut bool,
+    pub collected_rings: &'a mut [bool; SKY_RING_ALTITUDES.len()],
+    pub trampoline_flex: &'a mut f32,
+    pub trampoline_flex_vel: &'a mut f32,
+    pub peak_meteor_intensity: &'a mut f32,
+    pub highest_zone_index: &'a mut usize,
+}
+
+/// Internal per-step physics return bundle.
+pub(crate) struct PhysicsStepEvents {
+    pub landings: Vec<LandingEvent>,
+    pub peaks: Vec<PeakEvent>,
+    pub zone_unlocks: Vec<ZoneUnlockEvent>,
+    pub rings: Vec<RingCollectEvent>,
+    pub rocket_ignited: bool,
+    pub stage_two_ignited: bool,
+}
+
 /// Immediately releases an active coupled trampoline contact into upward flight.
+///
+/// When `perfect_boost` is `true`, boosts launch velocity by `1.28x` for a Perfect Bounce!
 pub(crate) fn release_trampoline_contact(
     orb: &mut OrbState,
     contact: &mut TrampolineContactState,
     arc_gravity: &mut f64,
     trampoline_flex: &mut f32,
     trampoline_flex_vel: &mut f32,
-) {
+    perfect_boost: bool,
+) -> bool {
     if !contact.is_active() {
-        return;
+        return false;
     }
     let released = *contact;
     *contact = TrampolineContactState::default();
 
     orb.trampoline_contact = 0.0;
     orb.altitude = 0.0;
-    orb.velocity_y = released.launch_vy;
-    *arc_gravity = released.launch_gravity.max(GRAVITY);
-    orb.squash_x = 0.68;
+    let boost_mult = if perfect_boost { 1.28 } else { 1.0 };
+    let vy = released.launch_vy * boost_mult;
+    orb.velocity_y = vy;
+    if perfect_boost {
+        let boosted_peak = peak_altitude_for_launch_speed(vy);
+        *arc_gravity = arc_gravity_for_peak(boosted_peak).max(GRAVITY);
+    } else {
+        *arc_gravity = released.launch_gravity.max(GRAVITY);
+    }
+    orb.squash_x = if perfect_boost { 0.62 } else { 0.68 };
 
-    // Hand off smooth upward recoil velocity to the free damped trampoline spring.
     *trampoline_flex = 0.0;
-    *trampoline_flex_vel = -released.dip_amp * 14.0;
+    *trampoline_flex_vel = -released.dip_amp * (if perfect_boost { 18.0 } else { 14.0 });
 
+    let mut rocket_ignited = false;
     if released.ignite_rocket && released.rocket_burn_duration > 0.0 {
         orb.rocket_burn_remaining = released.rocket_burn_duration;
         orb.rocket_burn_duration = released.rocket_burn_duration;
+        orb.stage_two_active = false;
+        rocket_ignited = true;
     }
+    rocket_ignited
 }
 
-/// Integrates symmetric parabolic gravity, smooth-throttle rocket burn, meteor re-entry,
-/// apex/landing detection, and coupled elastic trampoline rebound.
-#[allow(clippy::too_many_arguments)]
+/// Integrates symmetric parabolic gravity, smooth-throttle Stage-1 & Stage-2 rocket burns,
+/// floating sky rings, meteor re-entry, apex/landing detection, and coupled trampoline rebound.
 pub(crate) fn step_sky_climb(
     orb: &mut OrbState,
     dt: f32,
     params: SkyClimbParams,
-    arc_gravity: &mut f64,
-    contact: &mut TrampolineContactState,
-    peak_emitted_this_arc: &mut bool,
-    arc_beat_record: &mut bool,
-    trampoline_flex: &mut f32,
-    trampoline_flex_vel: &mut f32,
-    peak_meteor_intensity: &mut f32,
-    highest_zone_index: &mut usize,
-) -> (Vec<LandingEvent>, Vec<PeakEvent>, Vec<ZoneUnlockEvent>) {
+    rt: SkyClimbRuntime<'_>,
+) -> PhysicsStepEvents {
     let boost_decay = (-2.2 * dt).exp();
     orb.boost *= boost_decay;
     if orb.boost < 0.005 {
         orb.boost = 0.0;
     }
     orb.flash = (orb.flash - 3.5 * dt).max(0.0);
+    *rt.perfect_grace_remaining = (*rt.perfect_grace_remaining - dt).max(0.0);
 
-    let mut landings = Vec::new();
-    let mut peaks = Vec::new();
-    let mut zone_unlocks = Vec::new();
+    let mut events = PhysicsStepEvents {
+        landings: Vec::new(),
+        peaks: Vec::new(),
+        zone_unlocks: Vec::new(),
+        rings: Vec::new(),
+        rocket_ignited: false,
+        stage_two_ignited: false,
+    };
 
-    let is_resting = !contact.is_active()
+    let is_resting = !rt.contact.is_active()
         && orb.altitude <= 0.0
         && orb.velocity_y <= 0.0
         && orb.rocket_burn_remaining <= 0.0;
@@ -256,7 +345,9 @@ pub(crate) fn step_sky_climb(
         orb.velocity_y = 0.0;
         orb.trampoline_contact = 0.0;
         orb.meteor_intensity = 0.0;
-        *arc_gravity = GRAVITY;
+        orb.stage_two_active = false;
+        *rt.arc_gravity = GRAVITY;
+        *rt.bounce_streak = 0;
         relax_squash_toward(orb, 1.0, dt);
     } else {
         let substeps = ((dt as f64) / MAX_GRAVITY_SUBSTEP).ceil().max(1.0) as u32;
@@ -266,28 +357,33 @@ pub(crate) fn step_sky_climb(
             let mut step_dt = sub_dt;
 
             // 1. Coupled elastic trampoline compression-and-launch contact (~68ms harmonic half-sine)
-            if contact.is_active() {
-                contact.elapsed += step_dt as f32;
-                if contact.elapsed < contact.duration {
-                    let frac = (contact.elapsed / contact.duration).clamp(0.0, 1.0);
-                    let flex = contact.dip_amp * (frac * std::f32::consts::PI).sin();
+            if rt.contact.is_active() {
+                rt.contact.elapsed += step_dt as f32;
+                if rt.contact.elapsed < rt.contact.duration {
+                    let frac = (rt.contact.elapsed / rt.contact.duration).clamp(0.0, 1.0);
+                    let flex = rt.contact.dip_amp * (frac * std::f32::consts::PI).sin();
                     orb.altitude = 0.0;
                     orb.velocity_y = 0.0;
                     orb.trampoline_contact = flex;
                     orb.squash_x = 1.0 + 0.30 * flex;
-                    *trampoline_flex = flex;
-                    *trampoline_flex_vel = 0.0;
+                    *rt.trampoline_flex = flex;
+                    *rt.trampoline_flex_vel = 0.0;
                     decay_meteor_intensity(orb, step_dt as f32);
                     continue;
                 } else {
-                    let leftover = (contact.elapsed - contact.duration).max(0.0) as f64;
-                    release_trampoline_contact(
+                    let leftover = (rt.contact.elapsed - rt.contact.duration).max(0.0) as f64;
+                    let ignited = release_trampoline_contact(
                         orb,
-                        contact,
-                        arc_gravity,
-                        trampoline_flex,
-                        trampoline_flex_vel,
+                        rt.contact,
+                        rt.arc_gravity,
+                        rt.trampoline_flex,
+                        rt.trampoline_flex_vel,
+                        false,
                     );
+                    if ignited {
+                        events.rocket_ignited = true;
+                    }
+                    *rt.perfect_grace_remaining = PERFECT_RELEASE_GRACE_SEC;
                     if leftover <= 1e-6 {
                         continue;
                     }
@@ -300,14 +396,32 @@ pub(crate) fn step_sky_climb(
                 orb.velocity_y = 0.0;
                 orb.trampoline_contact = 0.0;
                 orb.meteor_intensity = 0.0;
-                *arc_gravity = GRAVITY;
+                orb.stage_two_active = false;
+                *rt.arc_gravity = GRAVITY;
+                *rt.bounce_streak = 0;
                 relax_squash_toward(orb, 1.0, step_dt as f32);
                 break;
             }
 
             orb.trampoline_contact = 0.0;
+            let prev_alt = orb.altitude;
 
-            // 2. Smooth-throttle Booster Rocket burn (continuously blends thrust against arc gravity)
+            // Check automatic Stage-2 Ignition when climbing past 120m (once per arc)
+            if params.stage_two_level >= 1
+                && !*rt.stage_two_fired_this_arc
+                && orb.velocity_y > 0.0
+                && orb.altitude >= STAGE_TWO_TRIGGER_ALTITUDE
+                && orb.rocket_burn_remaining <= 0.0
+                && params.stage_two_burn_duration > 0.0
+            {
+                *rt.stage_two_fired_this_arc = true;
+                orb.rocket_burn_remaining = params.stage_two_burn_duration;
+                orb.rocket_burn_duration = params.stage_two_burn_duration;
+                orb.stage_two_active = true;
+                events.stage_two_ignited = true;
+            }
+
+            // 2. Smooth-throttle Booster Rocket / Stage-2 burn
             if orb.rocket_burn_remaining > 0.0 {
                 let rem = orb.rocket_burn_remaining;
                 orb.rocket_burn_remaining = (rem - step_dt as f32).max(0.0);
@@ -318,61 +432,80 @@ pub(crate) fn step_sky_climb(
                 } else {
                     1.0
                 };
-                let g = (*arc_gravity).max(GRAVITY);
-                let net_accel = throttle * (g + params.rocket_accel) - g;
+                let active_accel = if orb.stage_two_active {
+                    params.stage_two_accel
+                } else {
+                    params.rocket_accel
+                };
+                let g = (*rt.arc_gravity).max(GRAVITY);
+                let net_accel = throttle * (g + active_accel) - g;
 
                 let prev_vy = orb.velocity_y;
                 orb.altitude =
                     (orb.altitude + prev_vy * step_dt + 0.5 * net_accel * step_dt * step_dt)
                         .max(0.0);
                 orb.velocity_y = prev_vy + net_accel * step_dt;
+                if orb.rocket_burn_remaining <= 0.0 {
+                    orb.stage_two_active = false;
+                }
+
                 orb.current_peak = orb.current_peak.max(orb.altitude);
                 if orb.current_peak > orb.best_altitude {
                     orb.best_altitude = orb.current_peak;
-                    *arc_beat_record = true;
+                    *rt.arc_beat_record = true;
                 }
 
-                // Smoothly keep arc_gravity calibrated to the climbing arc's projected peak.
                 let projected_peak = orb.altitude + (orb.velocity_y.max(0.0).powi(2)) / (2.0 * g);
                 let target_g = arc_gravity_for_peak(orb.current_peak.max(projected_peak));
-                if target_g > *arc_gravity {
+                if target_g > *rt.arc_gravity {
                     let blend = 1.0 - (-4.5 * step_dt).exp();
-                    *arc_gravity += (target_g - *arc_gravity) * blend;
+                    *rt.arc_gravity += (target_g - *rt.arc_gravity) * blend;
                 }
 
                 orb.boost = orb.boost.max(0.55);
                 relax_squash_toward(orb, 0.90, step_dt as f32);
                 decay_meteor_intensity(orb, step_dt as f32);
-                emit_zone_unlocks(orb.best_altitude, highest_zone_index, &mut zone_unlocks);
+                emit_zone_unlocks(
+                    orb.best_altitude,
+                    rt.highest_zone_index,
+                    &mut events.zone_unlocks,
+                );
+                collect_crossed_sky_rings(
+                    orb,
+                    prev_alt,
+                    orb.altitude,
+                    params,
+                    rt.collected_rings,
+                    &mut events.rings,
+                );
                 continue;
             }
 
             // 3. Free parabolic flight under symmetric constant-per-arc gravity
             let prev_vy = orb.velocity_y;
             if prev_vy > 0.0 {
-                let g_curr = (*arc_gravity).max(GRAVITY);
+                let g_curr = (*rt.arc_gravity).max(GRAVITY);
                 let projected_peak = orb.altitude + (prev_vy * prev_vy) / (2.0 * g_curr);
                 let target_g = arc_gravity_for_peak(orb.current_peak.max(projected_peak));
-                if target_g > *arc_gravity {
+                if target_g > *rt.arc_gravity {
                     let blend = 1.0 - (-5.0 * step_dt).exp();
-                    *arc_gravity += (target_g - *arc_gravity) * blend;
+                    *rt.arc_gravity += (target_g - *rt.arc_gravity) * blend;
                 }
             } else {
-                // Ensure manually seeded high-altitude drops use matched arc gravity, then lock constant.
                 let min_g = arc_gravity_for_peak(orb.current_peak.max(orb.altitude));
-                if *arc_gravity < min_g {
-                    *arc_gravity = min_g;
+                if *rt.arc_gravity < min_g {
+                    *rt.arc_gravity = min_g;
                 }
             }
 
-            let g = (*arc_gravity).max(GRAVITY);
+            let g = (*rt.arc_gravity).max(GRAVITY);
             let next_alt = orb.altitude + prev_vy * step_dt - 0.5 * g * step_dt * step_dt;
             orb.velocity_y = prev_vy - g * step_dt;
             orb.altitude = next_alt;
             orb.current_peak = orb.current_peak.max(orb.altitude);
             if orb.current_peak > orb.best_altitude {
                 orb.best_altitude = orb.current_peak;
-                *arc_beat_record = true;
+                *rt.arc_beat_record = true;
             }
             relax_squash_toward(orb, 1.0, step_dt as f32);
 
@@ -380,28 +513,40 @@ pub(crate) fn step_sky_climb(
                 let target = ((-orb.velocity_y - 22.0) / 75.0).clamp(0.0, 1.0) as f32;
                 let blend = 1.0 - (-10.0 * step_dt as f32).exp();
                 orb.meteor_intensity += (target - orb.meteor_intensity) * blend;
-                *peak_meteor_intensity = (*peak_meteor_intensity).max(orb.meteor_intensity);
+                *rt.peak_meteor_intensity = (*rt.peak_meteor_intensity).max(orb.meteor_intensity);
             } else {
                 decay_meteor_intensity(orb, step_dt as f32);
             }
 
             if prev_vy > 0.0
                 && orb.velocity_y <= 0.0
-                && !*peak_emitted_this_arc
+                && !*rt.peak_emitted_this_arc
                 && orb.current_peak >= 1.0
             {
-                let is_new_record = *arc_beat_record;
-                *arc_beat_record = false;
-                *peak_emitted_this_arc = true;
-                peaks.push(PeakEvent {
+                let is_new_record = *rt.arc_beat_record;
+                *rt.arc_beat_record = false;
+                *rt.peak_emitted_this_arc = true;
+                events.peaks.push(PeakEvent {
                     altitude: orb.current_peak,
                     is_new_record,
                 });
             }
 
-            emit_zone_unlocks(orb.best_altitude, highest_zone_index, &mut zone_unlocks);
+            emit_zone_unlocks(
+                orb.best_altitude,
+                rt.highest_zone_index,
+                &mut events.zone_unlocks,
+            );
+            collect_crossed_sky_rings(
+                orb,
+                prev_alt,
+                orb.altitude.max(0.0),
+                params,
+                rt.collected_rings,
+                &mut events.rings,
+            );
 
-            // 4. Touchdown at altitude == 0.0 -> payout, charge refill, and coupled elastic trampoline contact
+            // 4. Touchdown at altitude == 0.0 -> payout, charge refill, streak & coupled elastic contact
             if orb.altitude <= 0.0 && orb.velocity_y < 0.0 {
                 let impact_speed = orb.velocity_y.abs();
                 orb.altitude = 0.0;
@@ -410,36 +555,48 @@ pub(crate) fn step_sky_climb(
                 if peak > orb.best_altitude {
                     orb.best_altitude = peak;
                 }
-                emit_zone_unlocks(orb.best_altitude, highest_zone_index, &mut zone_unlocks);
+                emit_zone_unlocks(
+                    orb.best_altitude,
+                    rt.highest_zone_index,
+                    &mut events.zone_unlocks,
+                );
 
                 let peak_factor = (peak / 2.5).max(0.4).powf(1.32);
                 let zone_mult = sky_zone_for_altitude(orb.best_altitude).multiplier;
                 let meteor_multiplier = 1.0
                     + (1.5 + 1.5 * params.meteor_mastery_level as f64)
-                        * (*peak_meteor_intensity as f64);
+                        * (*rt.peak_meteor_intensity as f64);
                 let landing_energy = params.impact_base_value
                     * peak_factor
                     * params.trampoline_multiplier
                     * zone_mult
                     * meteor_multiplier
-                    * params.prestige_energy_multiplier;
+                    * params.combo_multiplier
+                    * params.prestige_energy_multiplier
+                    * params.milestone_energy_multiplier;
 
                 orb.charge = orb.max_charge as f64;
                 orb.current_peak = 0.0;
-                *peak_emitted_this_arc = false;
-                *arc_beat_record = false;
+                *rt.peak_emitted_this_arc = false;
+                *rt.arc_beat_record = false;
+                *rt.stage_two_fired_this_arc = false;
+                rt.collected_rings.fill(false);
                 orb.flash = 1.0;
                 orb.rocket_burn_remaining = 0.0;
+                orb.stage_two_active = false;
                 orb.meteor_intensity = 0.0;
 
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
                     let retained_height = peak * params.trampoline_retention;
                     if retained_height >= MIN_REBOUND_HEIGHT_M {
+                        *rt.bounce_streak = rt.bounce_streak.saturating_add(1);
+                        *rt.best_streak = (*rt.best_streak).max(*rt.bounce_streak);
+
                         let launch_g = arc_gravity_for_peak(retained_height);
                         let launch_vy = launch_speed_for_peak_altitude(retained_height);
                         let dip_amp = ((impact_speed / 42.0).powf(0.50) as f32).clamp(0.36, 1.12);
-                        *contact = TrampolineContactState {
+                        *rt.contact = TrampolineContactState {
                             elapsed: 0.0,
                             duration: TRAMPOLINE_CONTACT_DURATION,
                             dip_amp,
@@ -451,23 +608,25 @@ pub(crate) fn step_sky_climb(
                         };
                         orb.velocity_y = 0.0;
                         orb.trampoline_contact = 0.0;
-                        *trampoline_flex = 0.0;
-                        *trampoline_flex_vel = 0.0;
+                        *rt.trampoline_flex = 0.0;
+                        *rt.trampoline_flex_vel = 0.0;
                     } else {
                         orb.velocity_y = 0.0;
                         orb.trampoline_contact = 0.0;
-                        *arc_gravity = GRAVITY;
-                        *trampoline_flex_vel = 7.0;
+                        *rt.arc_gravity = GRAVITY;
+                        *rt.bounce_streak = 0;
+                        *rt.trampoline_flex_vel = 7.0;
                     }
                 } else {
                     orb.velocity_y = 0.0;
                     orb.trampoline_contact = 0.0;
-                    *arc_gravity = GRAVITY;
+                    *rt.arc_gravity = GRAVITY;
+                    *rt.bounce_streak = 0;
                 }
 
-                *peak_meteor_intensity = 0.0;
+                *rt.peak_meteor_intensity = 0.0;
 
-                landings.push(LandingEvent {
+                events.landings.push(LandingEvent {
                     peak_altitude: peak,
                     energy_gained: landing_energy,
                     used_trampoline,
@@ -478,11 +637,55 @@ pub(crate) fn step_sky_climb(
         }
     }
 
-    if !contact.is_active() {
-        step_trampoline_spring(dt, trampoline_flex, trampoline_flex_vel);
+    if !rt.contact.is_active() {
+        step_trampoline_spring(dt, rt.trampoline_flex, rt.trampoline_flex_vel);
     }
 
-    (landings, peaks, zone_unlocks)
+    events
+}
+
+fn collect_crossed_sky_rings(
+    orb: &mut OrbState,
+    prev_alt: f64,
+    curr_alt: f64,
+    params: SkyClimbParams,
+    collected_rings: &mut [bool; SKY_RING_ALTITUDES.len()],
+    out_rings: &mut Vec<RingCollectEvent>,
+) {
+    let lo = prev_alt.min(curr_alt);
+    let hi = prev_alt.max(curr_alt);
+    if hi <= lo {
+        return;
+    }
+
+    let zone_mult = sky_zone_for_altitude(orb.best_altitude).multiplier;
+    for (idx, &ring_alt) in SKY_RING_ALTITUDES.iter().enumerate() {
+        if collected_rings[idx] {
+            continue;
+        }
+        if ring_alt >= lo && ring_alt <= hi {
+            collected_rings[idx] = true;
+            let max_c = orb.max_charge as f64;
+            let charge_refilled = orb.charge < max_c - 1e-6;
+            orb.charge = (orb.charge + 1.0).min(max_c);
+
+            let alt_factor = (ring_alt / 2.5).max(1.0).powf(1.15);
+            let energy = params.impact_base_value
+                * alt_factor
+                * 0.45
+                * zone_mult
+                * params.combo_multiplier
+                * params.prestige_energy_multiplier
+                * params.milestone_energy_multiplier;
+
+            out_rings.push(RingCollectEvent {
+                ring_index: idx,
+                altitude: ring_alt,
+                energy_gained: energy,
+                charge_refilled,
+            });
+        }
+    }
 }
 
 fn relax_squash_toward(orb: &mut OrbState, target: f32, dt: f32) {

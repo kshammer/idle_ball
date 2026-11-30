@@ -58,10 +58,16 @@ func _run_tests() -> void:
 	if not _assert_true(bool(init_hud.get("can_prestige", true)) == false, "Expected initial can_prestige == false"):
 		sim.free()
 		return
-	if not _assert_true(sim.get_upgrades().size() == 6, "Expected 6 run upgrades"):
+	if not _assert_true(sim.get_upgrades().size() == 8, "Expected 8 run upgrades"):
 		sim.free()
 		return
-	if not _assert_true(sim.get_prestige_upgrades().size() == 4, "Expected 4 prestige upgrades"):
+	if not _assert_true(sim.get_prestige_upgrades().size() == 5, "Expected 5 prestige upgrades"):
+		sim.free()
+		return
+	if not _assert_true(sim.get_milestones().size() == 10, "Expected 10 permanent milestones"):
+		sim.free()
+		return
+	if not _assert_true(sim.get_sky_rings().size() == 16, "Expected 16 floating sky rings"):
 		sim.free()
 		return
 
@@ -92,12 +98,18 @@ func _run_tests() -> void:
 		return
 
 	var landed := false
+	var saw_ring := false
 	for _i in range(360):
 		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
+		if not (step_res.get("rings", []) as Array).is_empty():
+			saw_ring = true
 		var landings: Array = step_res.get("landings", [])
 		if not landings.is_empty():
 			landed = true
 			break
+	if not _assert_true(saw_ring, "Expected orb to pass through 25m Sky Ring on 4-tap climb"):
+		sim.free()
+		return
 	if not _assert_true(landed, "Expected orb to land within 360 frames"):
 		sim.free()
 		return
@@ -231,8 +243,8 @@ func _run_tests() -> void:
 
 	var saved_shards := int(sim.get_hud_snapshot().get("starlight_shards", -1))
 	var saved_zone := int(sim.get_hud_snapshot().get("zone_index", -1))
-	var saved_json: String = sim.save_json()
-	if not _assert_true(not saved_json.is_empty(), "Expected save_json() to be non-empty"):
+	var saved_json: String = sim.save_json_at(1700000000)
+	if not _assert_true(not saved_json.is_empty(), "Expected save_json_at() to be non-empty"):
 		sim.free()
 		return
 
@@ -241,6 +253,11 @@ func _run_tests() -> void:
 		sim.free()
 		return
 	if not _assert_true(sim.load_json(saved_json), "Expected load_json(saved_json) to return true"):
+		sim.free()
+		return
+	# Verify offline earnings API returns clean report dictionary
+	var offline_rep: Dictionary = sim.claim_offline_earnings(1700001800)
+	if not _assert_true(offline_rep.has("energy_gained") and offline_rep.has("elapsed_secs"), "Expected claim_offline_earnings() report keys"):
 		sim.free()
 		return
 
@@ -294,21 +311,39 @@ func _run_tests() -> void:
 	if not _assert_true(store_win.is_open() == true, "Expected StoreWindow to be open after open_store()"):
 		main.queue_free()
 		return
-	if not _assert_true(store_win.get_cards().size() == 6, "Expected 6 run upgrade cards inside StoreWindow"):
+	if not _assert_true(store_win.get_cards().size() == 8, "Expected 8 run upgrade cards inside StoreWindow"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_active_tab() == "upgrades", "Expected active tab to default to 'upgrades'"):
 		main.queue_free()
 		return
 
+	store_win.set_bulk_mode(10)
+	if not _assert_true(store_win.get_bulk_mode() == 10, "Expected bulk mode == 10"):
+		main.queue_free()
+		return
+	store_win.set_bulk_mode(0)
+	if not _assert_true(store_win.get_bulk_mode() == 0, "Expected bulk mode == 0 (MAX)"):
+		main.queue_free()
+		return
+	store_win.set_bulk_mode(1)
+
 	store_win.set_tab("prestige")
 	if not _assert_true(store_win.get_active_tab() == "prestige", "Expected active tab == 'prestige' after set_tab('prestige')"):
 		main.queue_free()
 		return
-	if not _assert_true(store_win.get_prestige_cards().size() == 4, "Expected 4 prestige cards inside StoreWindow"):
+	if not _assert_true(store_win.get_prestige_cards().size() == 5, "Expected 5 prestige cards inside StoreWindow"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_prestige_button() != null, "Expected PrestigeButton inside StoreWindow"):
+		main.queue_free()
+		return
+
+	store_win.set_tab("milestones")
+	if not _assert_true(store_win.get_active_tab() == "milestones", "Expected active tab == 'milestones'"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_milestone_count() == 10, "Expected 10 milestone cards inside StoreWindow"):
 		main.queue_free()
 		return
 

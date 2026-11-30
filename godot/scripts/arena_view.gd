@@ -39,18 +39,24 @@ var _boost: float = 0.0
 var _trampoline_level: int = 0
 var _trampoline_flex: float = 0.0
 var _trampoline_contact: float = 0.0
+var _trampoline_perfect_window: bool = false
 var _squash_x: float = 1.0
 var _rocket_burn_remaining: float = 0.0
 var _rocket_burn_duration: float = 0.0
+var _stage_two_active: bool = false
 var _meteor_intensity: float = 0.0
 var _booster_rocket_level: int = 0
+var _orbital_drones_level: int = 0
+var _sky_rings: Array = []
 
 # World-anchored effects
 var _trail_alts: Array[Dictionary] = []
 var _thruster_rings: Array[Dictionary] = []
 var _landing_ripples: Array[Dictionary] = []
+var _ring_bursts: Array[Dictionary] = []
 var _peak_banners: Array[Dictionary] = []
 var _popups: Array[Dictionary] = []
+var _toast_queue: Array[Dictionary] = []
 var _zone_toast: Dictionary = {}
 
 # Feedback flashes & initial prompt
@@ -148,8 +154,10 @@ func _gui_input(event: InputEvent) -> void:
 	accept_event()
 
 
-func update_state(hud: Dictionary, dt: float) -> void:
+func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 	_elapsed += dt
+	if not sky_rings.is_empty():
+		_sky_rings = sky_rings
 
 	if not hud.is_empty():
 		_altitude = float(hud.get("altitude", 0.0))
@@ -165,11 +173,14 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_trampoline_level = int(hud.get("trampoline_level", 0))
 		_trampoline_flex = float(hud.get("trampoline_flex", 0.0))
 		_trampoline_contact = float(hud.get("trampoline_contact", 0.0))
+		_trampoline_perfect_window = bool(hud.get("trampoline_perfect_window", false))
 		_squash_x = float(hud.get("squash_x", 1.0))
 		_rocket_burn_remaining = float(hud.get("rocket_burn_remaining", 0.0))
 		_rocket_burn_duration = float(hud.get("rocket_burn_duration", 0.0))
+		_stage_two_active = bool(hud.get("stage_two_active", false))
 		_meteor_intensity = clampf(float(hud.get("meteor_intensity", 0.0)), 0.0, 1.0)
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
+		_orbital_drones_level = int(hud.get("orbital_drones_level", 0))
 
 	if dt > 0.0:
 		# Single-state smooth tracking camera: _view_span_m is locked deterministically to
@@ -232,9 +243,29 @@ func add_pulse(pulse: Dictionary) -> void:
 	})
 
 	var energy_label := String(pulse.get("energy_label", ""))
+	var is_perfect := bool(pulse.get("is_perfect", false))
+	if is_perfect:
+		_spawn_popup(alt, "★ PERFECT ×2 ★", Color(0.98, 0.86, 0.54, 1.0), 1.05, 0.0, 1.22)
 	if not energy_label.is_empty():
-		var col := Color(0.76, 0.62, 0.96, 1.0) if is_auto else Color(0.48, 0.88, 0.94, 1.0)
-		_spawn_popup(alt, energy_label, col, 0.72, 20.0, 1.0)
+		var col := Color(0.98, 0.86, 0.54, 1.0) if is_perfect else (Color(0.76, 0.62, 0.96, 1.0) if is_auto else Color(0.48, 0.88, 0.94, 1.0))
+		_spawn_popup(alt, energy_label, col, 0.72, 24.0, 1.0)
+
+
+func add_ring_collects(rings: Array) -> void:
+	for ring in rings:
+		var alt := float(ring.get("altitude", 0.0))
+		_ring_bursts.append({
+			"altitude": alt,
+			"age": 0.0,
+			"duration": 0.55,
+		})
+		if _ring_bursts.size() > 12:
+			_ring_bursts.pop_front()
+		var energy_label := String(ring.get("energy_label", ""))
+		var refilled := bool(ring.get("charge_refilled", false))
+		var txt := ("%s  +1⚡" % energy_label) if refilled else energy_label
+		if not txt.is_empty():
+			_spawn_popup(alt, txt, Color(0.56, 0.94, 0.96, 1.0), 0.90, -28.0, 1.05)
 
 
 func add_landings(landings: Array) -> void:
@@ -280,25 +311,52 @@ func add_peaks(peaks: Array) -> void:
 
 func add_zone_unlocks(zone_unlocks: Array) -> void:
 	for u in zone_unlocks:
-		_zone_toast = {
-			"name": String(u.get("zone_name", "")),
-			"multiplier": float(u.get("multiplier", 1.0)),
-			"age": 0.0,
-			"duration": 2.9,
-		}
+		var zone_name := String(u.get("zone_name", "")).to_upper()
+		var mult := float(u.get("multiplier", 1.0))
+		_enqueue_toast(
+			"ZONE UNLOCKED • %s • %.1fx ENERGY" % [zone_name, mult],
+			Color(0.96, 0.78, 0.50, 1.0)
+		)
+
+
+func add_milestone_unlocks(milestones: Array) -> void:
+	for m in milestones:
+		var m_name := String(m.get("name", "")).to_upper()
+		var pct := int(m.get("bonus_pct", 0))
+		_enqueue_toast(
+			"★ MILESTONE • %s • +%d%% ENERGY" % [m_name, pct],
+			Color(0.76, 0.64, 0.98, 1.0)
+		)
+
+
+func _enqueue_toast(text: String, accent: Color) -> void:
+	var item := {
+		"text": text,
+		"accent": accent,
+		"age": 0.0,
+		"duration": 2.6,
+	}
+	if _zone_toast.is_empty():
+		_zone_toast = item
+	elif _toast_queue.size() < 6:
+		_toast_queue.append(item)
 
 
 func clear_effects() -> void:
 	_trail_alts.clear()
 	_thruster_rings.clear()
 	_landing_ripples.clear()
+	_ring_bursts.clear()
 	_peak_banners.clear()
 	_popups.clear()
+	_toast_queue.clear()
 	_zone_toast.clear()
 	_trampoline_contact = 0.0
+	_trampoline_perfect_window = false
 	_squash_x = 1.0
 	_rocket_burn_remaining = 0.0
 	_rocket_burn_duration = 0.0
+	_stage_two_active = false
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
@@ -312,7 +370,7 @@ func clear_effects() -> void:
 
 
 func _advance_effects(dt: float) -> void:
-	for arr in [_thruster_rings, _landing_ripples, _peak_banners, _popups]:
+	for arr in [_thruster_rings, _landing_ripples, _ring_bursts, _peak_banners, _popups]:
 		for i in range(arr.size() - 1, -1, -1):
 			var item: Dictionary = arr[i]
 			item["age"] = float(item["age"]) + dt
@@ -321,7 +379,10 @@ func _advance_effects(dt: float) -> void:
 	if not _zone_toast.is_empty():
 		_zone_toast["age"] = float(_zone_toast["age"]) + dt
 		if float(_zone_toast["age"]) >= float(_zone_toast["duration"]):
-			_zone_toast.clear()
+			if not _toast_queue.is_empty():
+				_zone_toast = _toast_queue.pop_front()
+			else:
+				_zone_toast.clear()
 
 
 func _spawn_popup(
@@ -434,8 +495,9 @@ func _draw() -> void:
 	# 1. Streaming Altitude Ruler on right edge + subtle vertical flight rail
 	_draw_altitude_ruler(rect, cx, font, min_dim)
 
-	# 2. Best Record Line in sky
+	# 2. Best Record Line in sky & calm floating Sky Rings
 	_draw_best_record_line(rect, font, min_dim)
+	_draw_sky_rings(rect, cx, orb_r)
 
 	# 3. Floor / Flexing Vapor Trampoline at altitude = 0.0
 	var ground_y := _alt_to_y(rect, 0.0)
@@ -467,6 +529,10 @@ func _draw() -> void:
 	draw_set_transform(orb_center, 0.0, Vector2(sx, sy))
 	_draw_hero_orb(Vector2.ZERO, orb_r)
 	draw_set_transform(Vector2.ZERO)
+
+	# 7b. Serene Orbital Collector Drones gently orbiting the hero orb
+	if _orbital_drones_level >= 1:
+		_draw_orbital_drones(orb_center, orb_r)
 
 	# 8. Peak Apex Banners, Floating +Energy Popups, & Sky Zone Milestone Toast
 	if font != null:
@@ -664,10 +730,59 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 		draw_circle(a, 3.0, Color(0.94, 0.98, 0.99, 0.90))
 		draw_circle(b, 4.5, Color(0.88, 0.46, 0.74, 0.62))
 
-	# 24-segment glowing pastel aqua/rose Bezier elastic band
-	draw_polyline(curve_pts, Color(0.88, 0.44, 0.72, 0.20 + 0.16 * impact), 15.0, true)
-	draw_polyline(curve_pts, Color(0.46, 0.86, 0.92, 0.58 + 0.18 * impact), 6.5, true)
+	# 24-segment glowing pastel aqua/rose Bezier elastic band (soft gold shimmer during Perfect Bounce window)
+	var mid_band_col := Color(0.98, 0.84, 0.50, 0.78) if _trampoline_perfect_window else Color(0.46, 0.86, 0.92, 0.58 + 0.18 * impact)
+	var outer_band_col := Color(0.96, 0.74, 0.42, 0.34) if _trampoline_perfect_window else Color(0.88, 0.44, 0.72, 0.20 + 0.16 * impact)
+	draw_polyline(curve_pts, outer_band_col, 15.0, true)
+	draw_polyline(curve_pts, mid_band_col, 6.5, true)
 	draw_polyline(curve_pts, Color(0.92, 0.97, 0.99, 0.86 + 0.08 * impact), 2.4, true)
+
+
+func _draw_sky_rings(rect: Rect2, cx: float, orb_r: float) -> void:
+	var rx := orb_r * 2.45
+	var ry := orb_r * 0.62
+	for r_data in _sky_rings:
+		var alt := float(r_data.get("altitude", 0.0))
+		var collected := bool(r_data.get("collected", false))
+		var y := _alt_to_y(rect, alt)
+		if y < rect.position.y + 16.0 or y > rect.position.y + rect.size.y * 0.83:
+			continue
+		var alpha := 0.16 if collected else 0.62
+		var rim_col := Color(0.76, 0.64, 0.96, alpha * 0.55) if collected else Color(0.50, 0.90, 0.96, alpha)
+		var glow_col := Color(0.92, 0.54, 0.80, alpha * 0.28)
+		var pts := PackedVector2Array()
+		var segs := 28
+		for i in range(segs + 1):
+			var a := (float(i) / float(segs)) * TAU
+			pts.append(Vector2(cx + cos(a) * rx, y + sin(a) * ry))
+		draw_polyline(pts, glow_col, 7.0, true)
+		draw_polyline(pts, rim_col, 2.2, true)
+
+	for b in _ring_bursts:
+		var t := clampf(float(b["age"]) / float(b["duration"]), 0.0, 1.0)
+		var ease_t := 1.0 - pow(1.0 - t, 2.4)
+		var y := _alt_to_y(rect, float(b["altitude"]))
+		var bx := rx * (1.0 + 0.75 * ease_t)
+		var by := ry * (1.0 + 0.75 * ease_t)
+		var b_pts := PackedVector2Array()
+		for i in range(29):
+			var a := (float(i) / 28.0) * TAU
+			b_pts.append(Vector2(cx + cos(a) * bx, y + sin(a) * by))
+		draw_polyline(b_pts, Color(0.98, 0.86, 0.54, (1.0 - t) * 0.55), 2.4, true)
+
+
+func _draw_orbital_drones(orb_center: Vector2, orb_r: float) -> void:
+	var count := clampi(_orbital_drones_level, 1, 6)
+	var orbit_rx := orb_r * 2.55
+	var orbit_ry := orb_r * 1.15
+	for i in range(count):
+		var angle := _elapsed * 1.25 + (float(i) / float(count)) * TAU
+		var pos := orb_center + Vector2(cos(angle) * orbit_rx, sin(angle) * orbit_ry)
+		var depth_scale := 0.82 + 0.18 * sin(angle)
+		var dr := maxf(4.2, orb_r * 0.21 * depth_scale)
+		draw_circle(pos, dr * 1.9, Color(0.50, 0.88, 0.94, 0.18))
+		draw_circle(pos, dr, Color(0.88, 0.56, 0.86, 0.92))
+		draw_circle(pos, dr * 0.48, Color(0.96, 0.98, 1.0, 0.95))
 
 
 func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
@@ -835,9 +950,14 @@ func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
 			noz + Vector2(orb_r * 0.068, 0.0),
 			noz + Vector2(0.0, plume_len * 0.42),
 		])
-		draw_colored_polygon(outer_pts, Color(0.96, 0.78, 0.50, 0.68))
-		draw_colored_polygon(mid_pts, Color(0.90, 0.46, 0.74, 0.82))
-		draw_colored_polygon(core_pts, Color(0.84, 0.97, 0.99, 0.94))
+		if _stage_two_active:
+			draw_colored_polygon(outer_pts, Color(0.48, 0.88, 0.96, 0.72))
+			draw_colored_polygon(mid_pts, Color(0.76, 0.54, 0.98, 0.84))
+			draw_colored_polygon(core_pts, Color(0.98, 0.94, 0.80, 0.95))
+		else:
+			draw_colored_polygon(outer_pts, Color(0.96, 0.78, 0.50, 0.68))
+			draw_colored_polygon(mid_pts, Color(0.90, 0.46, 0.74, 0.82))
+			draw_colored_polygon(core_pts, Color(0.84, 0.97, 0.99, 0.94))
 
 
 func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
@@ -850,10 +970,11 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 	if alpha <= 0.01:
 		return
 
-	var zone_name := String(_zone_toast.get("name", "")).to_upper()
-	var mult := float(_zone_toast.get("multiplier", 1.0))
-	var text := "ZONE UNLOCKED • %s • %.1fx ENERGY" % [zone_name, mult]
-	var font_sz := clampi(int(round(min_dim * 0.023)), 13, 19)
+	var text := String(_zone_toast.get("text", ""))
+	if text.is_empty():
+		return
+	var accent: Color = _zone_toast.get("accent", Color(0.96, 0.78, 0.50, 1.0))
+	var font_sz := clampi(int(round(min_dim * 0.022)), 13, 18)
 	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
 	var pill_w := minf(rect.size.x - 24.0, tw + 44.0)
 	var pill_h := float(font_sz) + 22.0
@@ -864,8 +985,8 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 		pill_h
 	)
 
-	_toast_style.bg_color = Color(0.09, 0.045, 0.19, 0.88 * alpha)
-	_toast_style.border_color = Color(0.96, 0.78, 0.50, 0.82 * alpha)
+	_toast_style.bg_color = Color(0.09, 0.045, 0.19, 0.90 * alpha)
+	_toast_style.border_color = Color(accent.r, accent.g, accent.b, 0.84 * alpha)
 	draw_style_box(_toast_style, pill_rect)
 
 	var text_pos := Vector2(
@@ -879,7 +1000,7 @@ func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		font_sz,
-		Color(0.98, 0.90, 0.68, alpha)
+		Color(minf(1.0, accent.r + 0.06), minf(1.0, accent.g + 0.08), minf(1.0, accent.b + 0.10), alpha)
 	)
 
 
