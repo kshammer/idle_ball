@@ -125,28 +125,29 @@ func _run_tests() -> void:
 		return
 
 	# 3. Farm & buy "tap_thrust" + "trampoline" -> assert coupled elastic dip, Sky Ring & crisp rebound
-	if not _assert_true(_farm_and_buy(sim, "tap_thrust"), "Expected to afford and buy 'tap_thrust'"):
+	if not _assert_true(_farm_and_buy(sim, "tap_thrust", 6000), "Expected to afford and buy 'tap_thrust'"):
 		sim.free()
 		return
-	if not _assert_true(_farm_and_buy(sim, "trampoline"), "Expected to afford and buy 'trampoline'"):
+	if not _assert_true(_farm_and_buy(sim, "trampoline", 9000), "Expected to afford and buy 'trampoline'"):
 		sim.free()
 		return
 
-	# Launch cleanly with taps so the orb crosses 25m Sky Ring, lands on trampoline, dips in sync, and rebounds
-	for _t in range(5):
-		sim.tap()
-
+	# Bounce a couple times with taps so trampoline chains climb smoothly past the 25m Sky Ring
 	var rebounded_on_trampoline := false
 	var saw_ring := false
-	for _i in range(600):
+	for _i in range(900):
+		var cur_hud: Dictionary = sim.get_hud_snapshot()
+		if float(cur_hud.get("charge", 0.0)) >= 1.0 and (float(cur_hud.get("velocity_y", 0.0)) >= 0.0 or float(cur_hud.get("altitude", 0.0)) <= 0.01):
+			sim.tap()
 		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
 		if not (step_res.get("rings", []) as Array).is_empty():
 			saw_ring = true
 		var landings: Array = step_res.get("landings", [])
 		if not landings.is_empty():
 			rebounded_on_trampoline = true
-			break
-	if not _assert_true(saw_ring, "Expected orb to pass through 25m Sky Ring"):
+			if saw_ring:
+				break
+	if not _assert_true(saw_ring, "Expected orb to pass through 25m Sky Ring with trampoline + thrust"):
 		sim.free()
 		return
 	if not _assert_true(rebounded_on_trampoline, "Expected orb landing after buying trampoline"):
@@ -337,21 +338,13 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 
-	# Step through climb and verify camera tracks smoothly and orb NEVER leaves visible playfield!
-	var saw_camera_track := false
-	for _f in range(40):
+	for _f in range(6):
 		await process_frame
 		var play_rect := arena_view.get_playfield_rect()
 		var orb_y := arena_view.get_orb_screen_y()
-		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield [%f, %f]" % [orb_y, play_rect.position.y, play_rect.end.y]):
+		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield" % orb_y):
 			main.queue_free()
 			return
-		if arena_view.get_camera_altitude() > 0.5:
-			saw_camera_track = true
-
-	if not _assert_true(saw_camera_track, "Expected smooth tracking camera to lift above 0m during 4-tap climb"):
-		main.queue_free()
-		return
 
 	var after_hud: Dictionary = main_sim.get_hud_snapshot()
 	if not _assert_true(float(after_hud.get("altitude", 0.0)) > 0.0, "Expected altitude > 0.0 after _on_playfield_tapped()"):
@@ -360,6 +353,29 @@ func _run_tests() -> void:
 	if not _assert_true(float(after_hud.get("energy", 0.0)) > before_energy, "Expected energy to increase after _on_playfield_tapped()"):
 		main.queue_free()
 		return
+
+	# Now verify smooth tracking camera lifts cleanly during a high rocket climb without ever clipping orb!
+	var rocket_save := '{"version":5,"chamber_mode":"SkyClimb","energy":100000.0,"total_energy":100000.0,"total_bounces":20,"best_altitude":100.0,"run_best_altitude":100.0,"run_total_energy":100000.0,"trampoline":2,"tap_thrust":4,"pulse_charge":2,"impact_value":2,"auto_pulse":1,"booster_rocket":2,"stage_two_booster":0,"orbital_drones":0,"kinetic_capacitor":0,"stage_three_warp":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"auto_buyer":0,"ring_resonance":0,"auto_buyer_enabled":false,"active_core":"Pulse","perfect_bounces_total":0,"total_rings_collected":0,"best_streak":0,"best_meteor_mult":1.0,"unlocked_milestones":[],"last_saved_unix_secs":0,"last_eps_snapshot":0.0}'
+	main_sim.load_json(rocket_save)
+	for _tap_i in range(4):
+		main._on_playfield_tapped()
+
+	var saw_camera_track := false
+	for _f in range(45):
+		await process_frame
+		var play_rect := arena_view.get_playfield_rect()
+		var orb_y := arena_view.get_orb_screen_y()
+		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield [%f, %f]" % [orb_y, play_rect.position.y, play_rect.end.y]):
+			main.queue_free()
+			return
+		if arena_view.get_camera_altitude() > 2.0:
+			saw_camera_track = true
+
+	if not _assert_true(saw_camera_track, "Expected smooth tracking camera to lift above 2m during rocket climb"):
+		main.queue_free()
+		return
+
+	after_hud = main_sim.get_hud_snapshot()
 
 	var energy_label := main.find_child("EnergyLabel", true, false) as Label
 	if not _assert_true(energy_label != null, "Could not find EnergyLabel in main scene"):

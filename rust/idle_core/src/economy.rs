@@ -15,10 +15,10 @@ pub const BASE_MAX_CHARGE: u32 = 4;
 pub const PRESTIGE_MIN_ALTITUDE: f64 = 2_500.0;
 
 /// Altitude (meters) at which Stage-2 Ignition automatically fires once per climb arc.
-pub const STAGE_TWO_TRIGGER_ALTITUDE: f64 = 500.0;
+pub const STAGE_TWO_TRIGGER_ALTITUDE: f64 = 250.0;
 
 /// Altitude (meters) at which Stage-3 Warp Core automatically fires once per climb arc.
-pub const STAGE_THREE_TRIGGER_ALTITUDE: f64 = 25_000.0;
+pub const STAGE_THREE_TRIGGER_ALTITUDE: f64 = 10_000.0;
 
 /// Minimum offline duration (seconds) before awarding Welcome Back offline earnings.
 pub const OFFLINE_MIN_SECS: u64 = 30;
@@ -343,7 +343,7 @@ impl UpgradeId {
             }
             UpgradeId::StageTwoBooster => {
                 if level == 0 {
-                    "Ignites a high-altitude secondary burn automatically when passing 500m."
+                    "Ignites a high-altitude secondary burn automatically when passing 250m."
                 } else {
                     "Increases Stage-2 high-altitude thrust and burn duration."
                 }
@@ -357,7 +357,7 @@ impl UpgradeId {
             }
             UpgradeId::StageThreeWarp => {
                 if level == 0 {
-                    "Fires an automatic deep-space Stage-3 Warp burn when climbing past 25km."
+                    "Fires an automatic deep-space Stage-3 Warp burn when climbing past 10km."
                 } else {
                     "Increases Stage-3 Warp thrust and duration for Megameter & Gigameter climbs."
                 }
@@ -468,20 +468,21 @@ impl UpgradeState {
         }
     }
 
-    /// Balanced idle cost curve: every tier feels earned and thrust upgrades never self-finance infinitely.
+    /// Cliff-structured idle cost curve: steep per-level scaling + ~10x jumps between major tiers
+    /// so each tier plateaus naturally and rewards returning to the Store for the next breakthrough.
     pub fn cost_at_level(id: UpgradeId, level: u32) -> f64 {
         let exp = level.min(i32::MAX as u32) as i32;
         match id {
-            UpgradeId::TapThrust => 18.0 * 1.75_f64.powi(exp),
-            UpgradeId::ImpactValue => 22.0 * 1.72_f64.powi(exp),
-            UpgradeId::PulseCharge => 25.0 * 1.85_f64.powi(exp),
-            UpgradeId::Trampoline => 75.0 * 1.95_f64.powi(exp),
-            UpgradeId::AutoPulse => 420.0 * 2.15_f64.powi(exp),
-            UpgradeId::BoosterRocket => 2_500.0 * 2.60_f64.powi(exp),
-            UpgradeId::OrbitalDrones => 18_000.0 * 2.35_f64.powi(exp),
-            UpgradeId::StageTwoBooster => 160_000.0 * 2.85_f64.powi(exp),
-            UpgradeId::KineticCapacitor => 1_500_000.0 * 2.95_f64.powi(exp),
-            UpgradeId::StageThreeWarp => 45_000_000.0 * 3.20_f64.powi(exp),
+            UpgradeId::TapThrust => 25.0 * 2.15_f64.powi(exp),
+            UpgradeId::ImpactValue => 35.0 * 2.10_f64.powi(exp),
+            UpgradeId::PulseCharge => 50.0 * 2.45_f64.powi(exp),
+            UpgradeId::Trampoline => 200.0 * 2.35_f64.powi(exp),
+            UpgradeId::AutoPulse => 1_800.0 * 2.55_f64.powi(exp),
+            UpgradeId::BoosterRocket => 18_000.0 * 2.95_f64.powi(exp),
+            UpgradeId::OrbitalDrones => 150_000.0 * 2.65_f64.powi(exp),
+            UpgradeId::StageTwoBooster => 1_800_000.0 * 3.15_f64.powi(exp),
+            UpgradeId::KineticCapacitor => 25_000_000.0 * 3.25_f64.powi(exp),
+            UpgradeId::StageThreeWarp => 500_000_000.0 * 3.50_f64.powi(exp),
         }
     }
 
@@ -551,22 +552,23 @@ impl UpgradeState {
         self.bulk_quote(id, energy, BulkMode::One).2
     }
 
-    /// Fraction of peak bounce height retained on each elastic trampoline rebound (`0.68..=0.98`).
+    /// Fraction of peak bounce height retained on each elastic trampoline rebound (`0.55..=0.84`).
+    /// Capped at `84%` so trampoline chains settle into clear altitude plateaus rather than runaway pumps.
     pub fn trampoline_retention(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
         let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
-        (1.0 - 0.32 * 0.84_f64.powi(exp)).min(0.98)
+        (0.84 - 0.29 * 0.85_f64.powi(exp)).min(0.84)
     }
 
     pub fn trampoline_multiplier(self) -> f64 {
-        1.0 + 0.25 * (self.trampoline as f64)
+        1.0 + 0.20 * (self.trampoline as f64)
     }
 
     pub fn tap_launch_speed(self, warp_mult: f64) -> f64 {
         let exp = self.tap_thrust.min(i32::MAX as u32) as i32;
-        11.8 * 1.15_f64.powi(exp) * warp_mult
+        12.0 * 1.14_f64.powi(exp) * warp_mult
     }
 
     pub fn max_charge(self, hyper_core_lv: u32, core: FlightCore) -> u32 {
@@ -578,7 +580,7 @@ impl UpgradeState {
 
     pub fn impact_base_value(self) -> f64 {
         let exp = self.impact_value.min(i32::MAX as u32) as i32;
-        (1.0 + self.impact_value as f64) * 1.18_f64.powi(exp)
+        (1.0 + 0.65 * self.impact_value as f64) * 1.16_f64.powi(exp)
     }
 
     pub fn auto_pulse_interval(self, hyper_core_lv: u32) -> f64 {
@@ -587,14 +589,14 @@ impl UpgradeState {
         }
         let exp = (self.auto_pulse - 1).min(i32::MAX as u32) as i32;
         let hc_exp = hyper_core_lv.min(i32::MAX as u32) as i32;
-        (0.72 / (1.14_f64.powi(exp) * 1.20_f64.powi(hc_exp))).max(0.08)
+        (0.80 / (1.13_f64.powi(exp) * 1.18_f64.powi(hc_exp))).max(0.09)
     }
 
     pub fn rocket_burn_duration(self) -> f64 {
         if self.booster_rocket == 0 {
             return 0.0;
         }
-        (0.95 + 0.14 * (self.booster_rocket - 1) as f64).min(3.0)
+        (0.90 + 0.12 * (self.booster_rocket - 1) as f64).min(2.6)
     }
 
     pub fn rocket_accel(self, warp_mult: f64, core: FlightCore) -> f64 {
@@ -602,14 +604,14 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.booster_rocket - 1).min(i32::MAX as u32) as i32;
-        62.0 * 1.32_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
+        54.0 * 1.28_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
     }
 
     pub fn stage_two_burn_duration(self) -> f64 {
         if self.stage_two_booster == 0 {
             return 0.0;
         }
-        (0.90 + 0.14 * (self.stage_two_booster - 1) as f64).min(2.6)
+        (0.85 + 0.12 * (self.stage_two_booster - 1) as f64).min(2.4)
     }
 
     pub fn stage_two_accel(self, warp_mult: f64, core: FlightCore) -> f64 {
@@ -617,22 +619,22 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.stage_two_booster - 1).min(i32::MAX as u32) as i32;
-        165.0 * 1.38_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
+        155.0 * 1.34_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
     }
 
-    /// Maximum fractional trampoline velocity boost from Kinetic Capacitor at full Meteor Slam (`0.12..=0.85`).
+    /// Maximum fractional trampoline velocity boost from Kinetic Capacitor at full Meteor Slam (`0.10..=0.65`).
     pub fn kinetic_capacitor_boost(self) -> f64 {
         if self.kinetic_capacitor == 0 {
             return 0.0;
         }
-        (0.12 + 0.06 * (self.kinetic_capacitor - 1) as f64).min(0.85)
+        (0.10 + 0.05 * (self.kinetic_capacitor - 1) as f64).min(0.65)
     }
 
     pub fn stage_three_burn_duration(self) -> f64 {
         if self.stage_three_warp == 0 {
             return 0.0;
         }
-        (0.85 + 0.14 * (self.stage_three_warp - 1) as f64).min(2.4)
+        (0.85 + 0.12 * (self.stage_three_warp - 1) as f64).min(2.2)
     }
 
     pub fn stage_three_accel(self, warp_mult: f64, core: FlightCore) -> f64 {
@@ -640,7 +642,7 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.stage_three_warp - 1).min(i32::MAX as u32) as i32;
-        950.0 * 1.52_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
+        820.0 * 1.46_f64.powi(exp) * warp_mult * core.rocket_thrust_mult()
     }
 
     /// Passive base Energy/sec generated by Orbital Harvesters before zone/combo/prestige/milestone scaling.
@@ -725,11 +727,11 @@ impl UpgradeState {
             }
             UpgradeId::StageTwoBooster => {
                 if level == 0 {
-                    "Unlock 500m Stage-2".to_string()
+                    "Unlock 250m Stage-2".to_string()
                 } else {
                     let accel = self.stage_two_accel(warp_mult, core);
                     let dur = self.stage_two_burn_duration();
-                    format!("{} m/s² @500m • {dur:.1}s", format_number(accel))
+                    format!("{} m/s² @250m • {dur:.1}s", format_number(accel))
                 }
             }
             UpgradeId::KineticCapacitor => {
@@ -742,11 +744,11 @@ impl UpgradeState {
             }
             UpgradeId::StageThreeWarp => {
                 if level == 0 {
-                    "Unlock 25km Stage-3 Warp".to_string()
+                    "Unlock 10km Stage-3 Warp".to_string()
                 } else {
                     let accel = self.stage_three_accel(warp_mult, core);
                     let dur = self.stage_three_burn_duration();
-                    format!("{} m/s² @25km • {dur:.1}s", format_number(accel))
+                    format!("{} m/s² @10km • {dur:.1}s", format_number(accel))
                 }
             }
         };
@@ -1106,7 +1108,7 @@ impl MilestoneId {
             MilestoneId::FirstFlight => "Reach 25m altitude.",
             MilestoneId::CloudBreaker => "Reach 100m altitude.",
             MilestoneId::HorizonSeeker => "Reach 2.5km altitude.",
-            MilestoneId::OrbitalVelocity => "Reach 25km altitude.",
+            MilestoneId::OrbitalVelocity => "Reach 10km altitude.",
             MilestoneId::DeepSpace => "Reach 1Mm altitude.",
             MilestoneId::PerfectRhythm => "Land 5 Perfect Trampoline Bounces.",
             MilestoneId::StreakMaster => "Build a 10-bounce trampoline streak.",

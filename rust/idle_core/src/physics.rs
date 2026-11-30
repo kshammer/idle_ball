@@ -11,10 +11,10 @@ use crate::economy::{
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 30.0;
-/// Reference peak altitude (meters) where gentle air-time compression begins scaling `arc_gravity`.
-pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 180.0;
-/// Sub-linear exponent (`0.62`) so higher arcs hang noticeably longer while extreme km+ arcs stay brisk.
-pub const GRAVITY_SCALE_EXPONENT: f64 = 0.62;
+/// Reference peak altitude (meters) where atmospheric/gravity resistance begins scaling `arc_gravity`.
+pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 110.0;
+/// Sub-linear exponent (`0.70`) creating tangible altitude resistance cliffs between tiers while keeping km+ arcs brisk.
+pub const GRAVITY_SCALE_EXPONENT: f64 = 0.70;
 /// Duration (seconds) of the coupled harmonic trampoline compression-and-launch contact (~4 frames at 60fps).
 pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
 /// Post-release grace window (seconds) where tapping right off the trampoline still scores a Perfect Bounce.
@@ -605,8 +605,9 @@ pub(crate) fn step_sky_climb(
                     &mut events.zone_unlocks,
                 );
 
-                // Balanced idle height-to-energy curve (peak^0.96 so thrust never self-finances infinitely)
-                let peak_factor = (peak / 3.0).max(0.4).powf(0.96);
+                // Cliff-paced idle height-to-energy curve (peak^0.90) so each tier settles into a
+                // steady farming plateau until you return to the Store for the next breakthrough.
+                let peak_factor = (peak / 3.5).max(0.35).powf(0.90);
                 let zone_mult = sky_zone_for_altitude(orb.best_altitude).multiplier;
                 let meteor_bonus = (1.2 + 1.0 * params.meteor_mastery_level as f64)
                     * (*rt.peak_meteor_intensity as f64)

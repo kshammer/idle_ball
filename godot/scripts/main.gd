@@ -680,7 +680,9 @@ func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	else:
 		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-1.6 * dt))
 		_zone_level_smooth = lerpf(_zone_level_smooth, zone_idx, 1.0 - exp(-1.2 * dt))
-		_biome_progress_smooth = lerpf(_biome_progress_smooth, target_biome, 1.0 - exp(-0.75 * dt))
+		# Ultra-slow serene climb shift, gently returning a bit faster as you descend back to ground
+		var biome_rate := 0.65 if target_biome >= _biome_progress_smooth else 1.55
+		_biome_progress_smooth = lerpf(_biome_progress_smooth, target_biome, 1.0 - exp(-biome_rate * dt))
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
 	_backdrop_mat.set_shader_parameter("zone_level", _zone_level_smooth)
 	_backdrop_mat.set_shader_parameter("biome_progress", _biome_progress_smooth)

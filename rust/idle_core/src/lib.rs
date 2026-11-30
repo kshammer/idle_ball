@@ -357,7 +357,10 @@ impl Simulation {
                 self.arc_gravity = arc_gravity_for_peak(target_peak);
             }
         } else {
-            self.orb.velocity_y += thrust * 0.68;
+            // Constant-energy pulse addition (E_new = E_old + E_tap): prevents runaway velocity
+            // pumping on high trampoline/rocket chains and establishes natural altitude cliffs!
+            self.orb.velocity_y =
+                (self.orb.velocity_y * self.orb.velocity_y + thrust * thrust).sqrt();
             if self.orb.altitude <= 0.01 {
                 let target_peak = peak_altitude_for_launch_speed(self.orb.velocity_y);
                 self.arc_gravity = self.arc_gravity.max(arc_gravity_for_peak(target_peak));
@@ -651,7 +654,7 @@ impl Simulation {
                         self.orb.best_altitude,
                         STAGE_THREE_TRIGGER_ALTITUDE,
                         format!(
-                            "{} / 25km",
+                            "{} / 10km",
                             format_altitude(
                                 self.orb.best_altitude.min(STAGE_THREE_TRIGGER_ALTITUDE)
                             )
@@ -1105,7 +1108,7 @@ mod tests {
         assert_eq!(sim.prestige_upgrades().len(), 6);
         assert_eq!(sim.milestones().len(), 10);
 
-        // Opening bounce should NOT immediately afford Trampoline (75) or TapThrust (18) in 1 bounce!
+        // Opening bounce should earn ~3-6 Energy (cannot immediately buy TapThrust 25 or Trampoline 200!)
         for _ in 0..5 {
             assert!(sim.tap().succeeded);
         }
@@ -1113,10 +1116,11 @@ mod tests {
             sim.step(1.0 / 60.0);
         }
         assert!(
-            sim.energy() > 4.0 && sim.energy() < 18.0,
-            "expected grounded opening bounce energy between 4 and 18, got {:.2}",
+            sim.energy() > 2.0 && sim.energy() < 10.0,
+            "expected grounded opening bounce energy between 2 and 10, got {:.2}",
             sim.energy()
         );
+        assert!(!sim.buy_upgrade(UpgradeId::TapThrust));
         assert!(!sim.buy_upgrade(UpgradeId::Trampoline));
 
         // Swapping Flight Core adjusts max_charge cleanly
@@ -1162,10 +1166,10 @@ mod tests {
             "expected Kinetic Capacitor slingshot boost on meteor slam"
         );
 
-        // Climb past 25km to trigger Stage-3 Warp Core!
-        sim.orb.altitude = 24_900.0;
+        // Climb past 10km to trigger Stage-3 Warp Core!
+        sim.orb.altitude = 9_900.0;
         sim.orb.velocity_y = 500.0;
-        sim.orb.current_peak = 24_900.0;
+        sim.orb.current_peak = 9_900.0;
         let mut saw_stage_three = false;
         for _ in 0..120 {
             let out = sim.step(1.0 / 60.0);
@@ -1176,7 +1180,7 @@ mod tests {
         }
         assert!(
             saw_stage_three,
-            "expected Stage-3 Warp Core ignition past 25km"
+            "expected Stage-3 Warp Core ignition past 10km"
         );
     }
 
@@ -1237,7 +1241,7 @@ mod tests {
     #[test]
     fn symmetric_parabolic_gravity_and_trampoline_coupled_contact() {
         let mut sim = Simulation::new();
-        seed_energy(&mut sim, 200.0);
+        seed_energy(&mut sim, 500.0);
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert!(sim.buy_upgrade(UpgradeId::TapThrust));
         for _ in 0..5 {
@@ -1261,9 +1265,9 @@ mod tests {
             }
         }
         assert!(saw_contact && saw_launch);
-        assert!(peaks.len() >= 4);
-        // Trampoline Lv 1 keeps 68% height
+        assert!(peaks.len() >= 3);
+        // Trampoline Lv 1 keeps 55% height
         let ratio = peaks[1] / peaks[0];
-        assert!((ratio - 0.68).abs() < 0.02, "got ratio {ratio:.3}");
+        assert!((ratio - 0.55).abs() < 0.02, "got ratio {ratio:.3}");
     }
 }
