@@ -164,9 +164,9 @@ impl UpgradeId {
         match self {
             UpgradeId::Trampoline => {
                 if level == 0 {
-                    "Place an elastic neon trampoline underneath for perpetual idle bouncing."
+                    "Place an elastic neon trampoline underneath to repeat-bounce and retain height."
                 } else {
-                    "Higher idle bounce baseline, momentum retention, and impact bonus."
+                    "Retains more bounce height on every rebound and boosts landing Energy."
                 }
             }
             UpgradeId::TapThrust => {
@@ -290,19 +290,13 @@ impl UpgradeState {
         energy.is_finite() && cost.is_finite() && energy >= cost
     }
 
-    pub fn trampoline_base_launch_speed(self, warp_mult: f64) -> f64 {
-        if self.trampoline == 0 {
-            return 0.0;
-        }
-        let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
-        32.0 * 1.32_f64.powi(exp) * warp_mult
-    }
-
+    /// Fraction of peak bounce height retained on each elastic trampoline rebound (`0.72..=0.98`).
     pub fn trampoline_retention(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
-        (0.86 + 0.025 * (self.trampoline - 1) as f64).min(0.97)
+        let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
+        (1.0 - 0.28 * 0.82_f64.powi(exp)).min(0.98)
     }
 
     pub fn trampoline_multiplier(self) -> f64 {
@@ -311,7 +305,7 @@ impl UpgradeState {
 
     pub fn tap_launch_speed(self, warp_mult: f64) -> f64 {
         let exp = self.tap_thrust.min(i32::MAX as u32) as i32;
-        16.0 * 1.24_f64.powi(exp) * warp_mult
+        20.5 * 1.24_f64.powi(exp) * warp_mult
     }
 
     pub fn max_charge(self, hyper_core_lv: u32) -> u32 {
@@ -346,7 +340,7 @@ impl UpgradeState {
             return 0.0;
         }
         let exp = (self.booster_rocket - 1).min(i32::MAX as u32) as i32;
-        68.0 * 1.52_f64.powi(exp) * warp_mult
+        98.0 * 1.52_f64.powi(exp) * warp_mult
     }
 
     pub fn view(self, id: UpgradeId, energy: f64, prestige: PrestigeUpgradeState) -> UpgradeView {
@@ -368,12 +362,11 @@ impl UpgradeState {
         let effect_label = match id {
             UpgradeId::Trampoline => {
                 if level == 0 {
-                    "Unlock Auto-Bounce".to_string()
+                    "Unlock Repeat Bounce".to_string()
                 } else {
-                    let idle_v = self.trampoline_base_launch_speed(warp_mult);
-                    let idle_h = peak_altitude_for_launch_speed(idle_v);
                     let ret_pct = (self.trampoline_retention() * 100.0).round() as u32;
-                    format!("Idle {} • {ret_pct}% keep", format_altitude(idle_h))
+                    let mult = self.trampoline_multiplier();
+                    format!("{ret_pct}% height kept • {mult:.2}x")
                 }
             }
             UpgradeId::TapThrust => {

@@ -18,7 +18,7 @@ pub use physics::{
 pub use save::{SAVE_VERSION, SaveData};
 
 use economy::{PrestigeUpgradeState, RollingEps, UpgradeState};
-use physics::{SkyClimbParams, TrampolineCatchState, complete_catapult, step_sky_climb};
+use physics::{SkyClimbParams, step_sky_climb};
 
 /// Pure-Rust simulation facade for the Cosmic Pulse unlimited-sky vertical bounce idle game.
 #[derive(Debug, Clone)]
@@ -37,7 +37,6 @@ pub struct Simulation {
     eps: RollingEps,
     trampoline_flex: f32,
     trampoline_flex_vel: f32,
-    trampoline_catch: TrampolineCatchState,
     peak_emitted_this_arc: bool,
     arc_beat_record: bool,
     peak_meteor_intensity: f32,
@@ -63,7 +62,6 @@ impl Simulation {
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
-            trampoline_catch: TrampolineCatchState::default(),
             peak_emitted_this_arc: false,
             arc_beat_record: false,
             peak_meteor_intensity: 0.0,
@@ -72,7 +70,7 @@ impl Simulation {
         }
     }
 
-    /// Advances physics, auto-thruster pulses, trampoline catch/spring, rocket burn, and rolling EPS by `dt` seconds.
+    /// Advances physics, auto-thruster pulses, trampoline spring, rocket burn, and rolling EPS by `dt` seconds.
     ///
     /// Non-finite or non-positive `dt` is ignored; values above `0.1` are clamped.
     pub fn step(&mut self, dt: f32) -> StepOutput {
@@ -83,17 +81,15 @@ impl Simulation {
         self.eps.advance(dt);
 
         let mut auto_pulses = Vec::new();
-        if self.upgrades.auto_pulse >= 1 && !self.trampoline_catch.active {
+        if self.upgrades.auto_pulse >= 1 {
             self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
-            // Fire Auto-Thruster only while actively climbing (or launching from rest if no trampoline),
+            // Fire Auto-Thruster while actively climbing OR when settled at rest at 0.0m,
             // so once the orb peaks it drops cleanly back to 0.0m without mid-air stutter hovering.
             let is_climbing = self.orb.velocity_y > 0.0 || self.orb.rocket_burn_remaining > 0.0;
-            let resting_without_trampoline = self.orb.altitude <= 0.0
-                && self.orb.velocity_y <= 0.0
-                && self.upgrades.trampoline == 0;
+            let resting_at_ground = self.orb.altitude <= 0.0 && self.orb.velocity_y <= 0.0;
             if self.auto_pulse_cooldown <= 0.0
                 && self.orb.charge >= 1.0
-                && (is_climbing || resting_without_trampoline)
+                && (is_climbing || resting_at_ground)
             {
                 auto_pulses.push(self.fire_pulse(true));
                 self.auto_pulse_cooldown = self
@@ -105,7 +101,6 @@ impl Simulation {
         let warp_mult = self.prestige_upgrades.warp_thrust_mult();
         let params = SkyClimbParams {
             trampoline_level: self.upgrades.trampoline,
-            trampoline_base_launch_speed: self.upgrades.trampoline_base_launch_speed(warp_mult),
             trampoline_retention: self.upgrades.trampoline_retention(),
             trampoline_multiplier: self.upgrades.trampoline_multiplier(),
             impact_base_value: self.upgrades.impact_base_value(),
@@ -125,7 +120,6 @@ impl Simulation {
                 &mut self.arc_beat_record,
                 &mut self.trampoline_flex,
                 &mut self.trampoline_flex_vel,
-                &mut self.trampoline_catch,
                 &mut self.peak_meteor_intensity,
                 &mut self.highest_zone_index,
             ),
@@ -154,9 +148,6 @@ impl Simulation {
     }
 
     /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
-    ///
-    /// If the orb is currently in the trampoline catch phase, immediately completes the catapult
-    /// before applying the tap boost so clicks during compression never feel eaten.
     pub fn tap(&mut self) -> PulseEvent {
         if self.orb.charge < 1.0 {
             return PulseEvent {
@@ -167,16 +158,6 @@ impl Simulation {
                 succeeded: false,
             };
         }
-        if self.trampoline_catch.active {
-            complete_catapult(
-                &mut self.orb,
-                &mut self.trampoline_catch,
-                &mut self.trampoline_flex,
-                &mut self.trampoline_flex_vel,
-                self.upgrades.booster_rocket,
-                self.upgrades.rocket_burn_duration() as f32,
-            );
-        }
         self.fire_pulse(false)
     }
 
@@ -186,12 +167,12 @@ impl Simulation {
         let thrust = self.upgrades.tap_launch_speed(warp_mult);
         if self.orb.velocity_y <= 0.0 {
             self.orb.velocity_y = thrust;
+            self.orb.squash_x = 0.72;
         } else {
             self.orb.velocity_y += thrust * 0.68;
         }
 
-        if !is_auto
-            && self.upgrades.booster_rocket >= 1
+        if self.upgrades.booster_rocket >= 1
             && self.orb.altitude <= 0.01
             && self.orb.rocket_burn_remaining <= 0.0
         {
@@ -233,12 +214,9 @@ impl Simulation {
 
         match id {
             UpgradeId::Trampoline => {
-                if old_level == 0
-                    && !self.trampoline_catch.active
-                    && self.orb.altitude <= 0.0
-                    && self.orb.velocity_y <= 0.0
-                {
-                    self.launch_off_trampoline();
+                if old_level == 0 {
+                    // Subtle visual spring settle when the neon trampoline first appears
+                    self.trampoline_flex_vel += 12.0;
                 }
             }
             UpgradeId::PulseCharge => {
@@ -252,19 +230,6 @@ impl Simulation {
         }
 
         true
-    }
-
-    fn launch_off_trampoline(&mut self) {
-        self.orb.velocity_y = self
-            .upgrades
-            .trampoline_base_launch_speed(self.prestige_upgrades.warp_thrust_mult());
-        self.orb.flash = 1.0;
-        self.trampoline_flex_vel += 6.5;
-        if self.upgrades.booster_rocket >= 1 && self.orb.rocket_burn_remaining <= 0.0 {
-            let dur = self.upgrades.rocket_burn_duration() as f32;
-            self.orb.rocket_burn_remaining = dur;
-            self.orb.rocket_burn_duration = dur;
-        }
     }
 
     /// Returns whether the current run has reached the minimum altitude (`500m`) for a Horizon Shift.
@@ -303,7 +268,6 @@ impl Simulation {
         self.eps = RollingEps::default();
         self.trampoline_flex = 0.0;
         self.trampoline_flex_vel = 0.0;
-        self.trampoline_catch = TrampolineCatchState::default();
         self.peak_emitted_this_arc = false;
         self.arc_beat_record = false;
         self.peak_meteor_intensity = 0.0;
@@ -320,7 +284,6 @@ impl Simulation {
 
         if self.prestige_upgrades.meteor_mastery >= 1 {
             self.upgrades.trampoline = 1;
-            self.launch_off_trampoline();
         }
 
         shards
@@ -353,12 +316,7 @@ impl Simulation {
             PrestigeUpgradeId::MeteorMastery => {
                 if old_level == 0 && self.upgrades.trampoline == 0 {
                     self.upgrades.trampoline = 1;
-                    if !self.trampoline_catch.active
-                        && self.orb.altitude <= 0.0
-                        && self.orb.velocity_y <= 0.0
-                    {
-                        self.launch_off_trampoline();
-                    }
+                    self.trampoline_flex_vel += 12.0;
                 }
             }
             PrestigeUpgradeId::WarpThrust | PrestigeUpgradeId::StarlightYield => {}
@@ -517,19 +475,6 @@ impl Simulation {
         };
 
         let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core);
-        let velocity_y = if upgrades.trampoline >= 1 {
-            upgrades.trampoline_base_launch_speed(prestige_upgrades.warp_thrust_mult())
-        } else {
-            0.0
-        };
-        let (rocket_burn_remaining, rocket_burn_duration) =
-            if upgrades.trampoline >= 1 && upgrades.booster_rocket >= 1 {
-                let dur = upgrades.rocket_burn_duration() as f32;
-                (dur, dur)
-            } else {
-                (0.0, 0.0)
-            };
-
         let highest_zone_index = sky_zone_for_altitude(data.best_altitude).index;
 
         Ok(Self {
@@ -545,7 +490,7 @@ impl Simulation {
             prestige_upgrades,
             orb: OrbState {
                 altitude: 0.0,
-                velocity_y,
+                velocity_y: 0.0,
                 charge: max_charge as f64,
                 max_charge,
                 current_peak: 0.0,
@@ -554,14 +499,13 @@ impl Simulation {
                 boost: 0.0,
                 trampoline_contact: 0.0,
                 squash_x: 1.0,
-                rocket_burn_remaining,
-                rocket_burn_duration,
+                rocket_burn_remaining: 0.0,
+                rocket_burn_duration: 0.0,
                 meteor_intensity: 0.0,
             },
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
-            trampoline_catch: TrampolineCatchState::default(),
             peak_emitted_this_arc: false,
             arc_beat_record: false,
             peak_meteor_intensity: 0.0,
@@ -670,7 +614,7 @@ mod tests {
         assert_eq!(p1.charge_remaining, 3.0);
         assert!((p1.energy_gained - 0.25).abs() < 1e-9);
         let vy1 = sim.orb().velocity_y;
-        assert!((vy1 - 16.0).abs() < 1e-9);
+        assert!((vy1 - 20.5).abs() < 1e-9);
 
         let p2 = sim.tap();
         assert!(p2.succeeded);
@@ -719,7 +663,7 @@ mod tests {
 
         assert_eq!(peaks.len(), 1);
         assert!(peaks[0].is_new_record);
-        assert!(peaks[0].altitude > 30.0);
+        assert!(peaks[0].altitude > 20.0);
 
         assert_eq!(landings.len(), 1);
         assert!(!landings[0].used_trampoline);
@@ -742,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn elastic_trampoline_catch_and_catapult_and_momentum_retention() {
+    fn elastic_trampoline_instant_repeat_bounce_maintains_percentage() {
         let mut sim = Simulation::new();
         seed_energy(&mut sim, 20.0);
 
@@ -752,12 +696,13 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(tramp_v0.is_unlock);
-        assert_eq!(tramp_v0.effect_label, "Unlock Auto-Bounce");
+        assert_eq!(tramp_v0.effect_label, "Unlock Repeat Bounce");
         assert!(tramp_v0.can_afford);
 
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert_eq!(sim.trampoline_level(), 1);
-        assert!((sim.orb().velocity_y - 32.0).abs() < 1e-9);
+        // No fake idle levitation when resting on the ground!
+        assert_eq!(sim.orb().velocity_y, 0.0);
 
         let tramp_v1 = sim
             .upgrades()
@@ -765,66 +710,38 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(!tramp_v1.is_unlock);
-        let expected_v1_h = peak_altitude_for_launch_speed(32.0);
-        assert_eq!(
-            tramp_v1.effect_label,
-            format!("Idle {} • 86% keep", format_altitude(expected_v1_h))
-        );
+        assert_eq!(tramp_v1.effect_label, "72% height kept • 1.35x");
 
-        // Step until first landing to verify catch phase -> catapult transition.
-        let mut landed = false;
-        for _ in 0..200 {
-            let out = sim.step(1.0 / 60.0);
-            if !out.landings.is_empty() {
-                assert!(out.landings[0].used_trampoline);
-                assert!(
-                    sim.orb().trampoline_contact > 0.0,
-                    "expected positive trampoline_contact on catch"
-                );
-                assert!(
-                    sim.orb().squash_x > 1.0,
-                    "expected horizontal squash > 1.0 during catch"
-                );
-                assert_eq!(sim.orb().altitude, 0.0);
-                assert_eq!(sim.orb().velocity_y, 0.0);
-                landed = true;
-                break;
-            }
+        // Launch with 4 taps and verify instant repeat bounces maintaining ~72% height per bounce.
+        for _ in 0..4 {
+            assert!(sim.tap().succeeded);
         }
-        assert!(landed, "orb should land on trampoline");
 
-        // Mid-catch (~0.05s) still riding the mat downward.
-        for _ in 0..3 {
-            sim.step(1.0 / 60.0);
-        }
-        assert!(sim.orb().trampoline_contact > 0.0);
-        assert!(sim.orb().squash_x > 1.0);
-        assert_eq!(sim.orb().altitude, 0.0);
-
-        // After ~0.15s total catch duration (6 more 60fps steps = 9 total > 0.135s), orb snaps skyward.
-        for _ in 0..6 {
-            sim.step(1.0 / 60.0);
-        }
-        assert!(
-            sim.orb().velocity_y > 0.0,
-            "expected catapult launch velocity > 0"
-        );
-        assert_eq!(sim.orb().trampoline_contact, 0.0);
-        assert!(
-            sim.orb().squash_x < 1.0,
-            "expected vertical stretch squash_x < 1.0 after catapult, got {}",
-            sim.orb().squash_x
-        );
-
-        // Run 16s to verify perpetual bounces, positive & negative flex, and EPS.
         let mut saw_positive_flex = false;
         let mut saw_negative_flex = false;
-        let mut landings = Vec::new();
-        for _ in 0..960 {
+        let mut saw_positive_eps = false;
+        let mut rebound_peaks = Vec::new();
+        let mut checked_instant_rebound = false;
+        for _ in 0..1800 {
             let out = sim.step(1.0 / 60.0);
-            for l in out.landings {
-                assert!(l.used_trampoline);
-                landings.push(l);
+            if sim.energy_per_sec() > 0.0 {
+                saw_positive_eps = true;
+            }
+            if !out.landings.is_empty() {
+                assert!(out.landings[0].used_trampoline);
+                rebound_peaks.push(out.landings[0].peak_altitude);
+                if !checked_instant_rebound {
+                    checked_instant_rebound = true;
+                    // Instant elastic rebound with zero dead-stop pause!
+                    assert!(
+                        sim.orb().velocity_y > 0.0,
+                        "expected instant upward rebound velocity on landing"
+                    );
+                    assert!(
+                        sim.orb().squash_x < 1.0,
+                        "expected crisp vertical stretch right off trampoline"
+                    );
+                }
             }
             let flex = sim.trampoline_flex();
             if flex > 0.05 {
@@ -834,35 +751,23 @@ mod tests {
                 saw_negative_flex = true;
             }
         }
-        assert!(landings.len() >= 6);
+
+        assert!(rebound_peaks.len() >= 6, "expected chain of repeat bounces");
+        // Second bounce peak should be ~72% of first bounce peak.
+        let ratio = rebound_peaks[1] / rebound_peaks[0];
+        assert!(
+            (ratio - 0.72).abs() < 0.03,
+            "expected ~72% retained bounce height, got {:.3} ({:.2}m -> {:.2}m)",
+            ratio,
+            rebound_peaks[0],
+            rebound_peaks[1]
+        );
         assert!(saw_positive_flex);
         assert!(saw_negative_flex);
-        assert!(sim.energy_per_sec() > 0.0);
-
-        // Idle baseline height for Lv 1 launch speed 32 m/s under rising gravity.
-        let idle_h = peak_altitude_for_launch_speed(32.0);
-
-        // Active 4-tap climb carries retained momentum into subsequent bounces.
-        for _ in 0..4 {
-            assert!(sim.tap().succeeded);
-        }
-        let mut post_climb_peaks = Vec::new();
-        for _ in 0..3600 {
-            let out = sim.step(1.0 / 60.0);
-            for l in out.landings {
-                post_climb_peaks.push(l.peak_altitude);
-            }
-        }
-        assert!(post_climb_peaks.len() >= 6);
-        assert!(post_climb_peaks[0] > idle_h + 15.0);
-        assert!(post_climb_peaks[1] > idle_h + 6.0);
-        let last_peak = *post_climb_peaks.last().unwrap();
-        assert!(
-            last_peak < post_climb_peaks[0]
-                && last_peak >= idle_h - 0.5
-                && last_peak <= idle_h + 6.0,
-            "expected smooth settle near idle baseline {idle_h} (with meteor boost), got {last_peak}"
-        );
+        assert!(saw_positive_eps);
+        // After decaying below MIN_REBOUND_HEIGHT_M, settles cleanly back at 0.0m.
+        assert_eq!(sim.orb().altitude, 0.0);
+        assert_eq!(sim.orb().velocity_y, 0.0);
     }
 
     #[test]
@@ -883,9 +788,12 @@ mod tests {
                 assert_eq!(sim.booster_rocket_level(), 1);
             }
 
-            // Wait for first landing + catapult.
+            // Launch once with 2 taps so the orb bounces off the trampoline.
+            assert!(sim.tap().succeeded);
+            assert!(sim.tap().succeeded);
+
             let mut saw_rocket_burn = false;
-            let mut post_catapult_peak = 0.0_f64;
+            let mut post_rebound_peak = 0.0_f64;
             let mut landed_once = false;
             for _ in 0..500 {
                 let out = sim.step(1.0 / 60.0);
@@ -896,10 +804,10 @@ mod tests {
                     if sim.orb().rocket_burn_remaining > 0.0 {
                         saw_rocket_burn = true;
                     }
-                    post_catapult_peak = post_catapult_peak.max(sim.orb().altitude);
+                    post_rebound_peak = post_rebound_peak.max(sim.orb().altitude);
                 }
             }
-            (post_catapult_peak, saw_rocket_burn)
+            (post_rebound_peak, saw_rocket_burn)
         };
 
         let (bare_peak, bare_burned) = run_peak_with_rocket(false);
@@ -908,7 +816,7 @@ mod tests {
         assert!(!bare_burned);
         assert!(
             rocket_burned,
-            "expected rocket burn after trampoline catapult"
+            "expected rocket burn after trampoline rebound"
         );
         assert!(
             rocket_peak > bare_peak * 4.0,
@@ -1038,12 +946,12 @@ mod tests {
         // Give extra shards to test WarpThrust and MeteorMastery.
         sim.starlight_shards = 100;
         assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::WarpThrust));
-        // Tap thrust should now be doubled (2 * 16.0 = 32.0).
+        // Tap thrust should now be doubled (2 * 20.5 = 41.0).
         let tap = sim.tap();
         assert!(tap.succeeded);
         assert!(
-            (sim.orb().velocity_y - 32.0).abs() < 1e-9,
-            "expected doubled tap thrust 32.0, got {}",
+            (sim.orb().velocity_y - 41.0).abs() < 1e-9,
+            "expected doubled tap thrust 41.0, got {}",
             sim.orb().velocity_y
         );
 
@@ -1056,7 +964,7 @@ mod tests {
         assert!(sim.prestige() > 0);
         assert_eq!(sim.prestige_count(), 2);
         assert_eq!(sim.trampoline_level(), 1);
-        assert!(sim.orb().velocity_y > 0.0);
+        assert_eq!(sim.orb().velocity_y, 0.0);
     }
 
     #[test]
@@ -1138,8 +1046,8 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(
-            tramp.effect_label.contains("km • 97% keep"),
-            "expected km formatting at high level, got {}",
+            tramp.effect_label.contains("98% height kept"),
+            "expected 98% retention cap at high level, got {}",
             tramp.effect_label
         );
     }

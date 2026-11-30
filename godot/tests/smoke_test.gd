@@ -107,46 +107,31 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	# 3. Buy "trampoline" -> trigger landing -> assert elastic catch phase -> step ~0.12s -> assert catapult launch
+	# 3. Buy "trampoline" -> tap to launch -> assert instant elastic rebound maintaining height %
 	if not _assert_true(_farm_and_buy(sim, "trampoline"), "Expected to afford and buy 'trampoline'"):
 		sim.free()
 		return
 
-	# Ensure orb is airborne so it lands onto the trampoline
-	var tramp_hud: Dictionary = sim.get_hud_snapshot()
-	if float(tramp_hud.get("altitude", 0.0)) <= 0.01 and float(tramp_hud.get("velocity_y", 0.0)) <= 0.01:
+	# Launch cleanly with taps so the orb lands on the trampoline and rebounds immediately
+	for _t in range(3):
 		sim.tap()
 
-	var caught_on_trampoline := false
+	var rebounded_on_trampoline := false
 	for _i in range(600):
 		var step_res: Dictionary = sim.step_sim(1.0 / 60.0)
 		var landings: Array = step_res.get("landings", [])
 		if not landings.is_empty():
-			caught_on_trampoline = true
+			rebounded_on_trampoline = true
 			break
-	if not _assert_true(caught_on_trampoline, "Expected orb landing after buying trampoline"):
+	if not _assert_true(rebounded_on_trampoline, "Expected orb landing after buying trampoline"):
 		sim.free()
 		return
 
-	var catch_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(float(catch_hud.get("trampoline_contact", 0.0)) > 0.0, "Expected trampoline_contact > 0.0 during elastic catch phase"):
-		sim.free()
-		return
-	if not _assert_true(float(catch_hud.get("squash_x", 1.0)) > 1.0, "Expected squash_x > 1.0 during elastic catch phase"):
-		sim.free()
-		return
-
-	# Step ~0.17s (10 frames at 1/60s = 0.167s > catch duration 0.135s) -> assert catapult launch
-	for _i in range(10):
-		sim.step_sim(1.0 / 60.0)
 	var launch_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(float(launch_hud.get("velocity_y", 0.0)) > 0.0, "Expected velocity_y > 0.0 after catapult launch"):
+	if not _assert_true(float(launch_hud.get("velocity_y", 0.0)) > 0.0, "Expected instant upward rebound velocity_y > 0.0 off trampoline"):
 		sim.free()
 		return
-	if not _assert_true(is_equal_approx(float(launch_hud.get("trampoline_contact", -1.0)), 0.0), "Expected trampoline_contact == 0.0 after catapult launch"):
-		sim.free()
-		return
-	if not _assert_true(float(launch_hud.get("squash_x", 1.0)) < 1.0, "Expected squash_x < 1.0 (vertical stretch) right after catapult launch"):
+	if not _assert_true(float(launch_hud.get("squash_x", 1.0)) < 1.0, "Expected squash_x < 1.0 (vertical stretch) right off trampoline"):
 		sim.free()
 		return
 

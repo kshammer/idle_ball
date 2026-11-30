@@ -1,21 +1,18 @@
-//! Unlimited-sky vertical gravity-bounce physics (real meters), elastic trampoline catch/catapult,
-//! automatic booster rocket burns, meteor re-entry slam, and sky zone unlocks.
-
-use std::f32::consts::PI;
+//! Unlimited-sky vertical gravity-bounce physics (real meters), instant elastic trampoline
+//! repeat-bounce, automatic booster rocket burns, meteor re-entry slam, and sky zone unlocks.
 
 use serde::{Deserialize, Serialize};
 
 use crate::economy::{BASE_MAX_CHARGE, next_sky_zone, sky_zone_for_altitude};
 
 /// Base downward gravitational acceleration in meters per second squared.
-pub const GRAVITY: f64 = 28.0;
+pub const GRAVITY: f64 = 44.0;
 /// Altitude multiplier applied to downward gravity while rising (`GRAVITY * (1 + scale * altitude)`).
-/// Keeps high-altitude climbs snappy and bounded (~1.9s asymptotic max rise time) instead of
-/// crawling upward for minutes at kilometer+ altitudes.
-pub const RISE_GRAVITY_ALTITUDE_SCALE: f64 = 0.024;
+/// Keeps high-altitude climbs explosive and bounded (~1.15s asymptotic max rise time) at every scale.
+pub const RISE_GRAVITY_ALTITUDE_SCALE: f64 = 0.042;
 /// Altitude multiplier applied to downward gravity while falling (`GRAVITY * (1 + scale * altitude)`).
-/// Stronger than `RISE_GRAVITY_ALTITUDE_SCALE` so descents always feel faster and punchier (~1.27s max).
-pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.055;
+/// Stronger than `RISE_GRAVITY_ALTITUDE_SCALE` so descents always feel faster and punchier (~0.88s max).
+pub const FALL_GRAVITY_ALTITUDE_SCALE: f64 = 0.072;
 
 /// Returns effective downward gravitational acceleration (`m/s^2`).
 ///
@@ -54,10 +51,10 @@ pub fn launch_speed_for_peak_altitude(peak_altitude: f64) -> f64 {
 }
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
-const SPRING_STIFFNESS: f32 = 230.0;
-const SPRING_DAMPING: f32 = 7.0;
+const SPRING_STIFFNESS: f32 = 340.0;
+const SPRING_DAMPING: f32 = 10.5;
 const MAX_SPRING_SUBSTEP: f32 = 0.005;
-const CATCH_DURATION_SECS: f32 = 0.135;
+const MIN_REBOUND_HEIGHT_M: f64 = 0.45;
 
 /// Chamber physics mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,21 +144,10 @@ pub struct StepOutput {
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
 }
 
-/// Internal state for the elastic trampoline catch-and-catapult phase.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct TrampolineCatchState {
-    pub active: bool,
-    pub timer: f32,
-    pub duration: f32,
-    pub depth: f32,
-    pub pending_launch_speed: f64,
-}
-
 /// Frame parameters for the vertical sky-climb physics step.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SkyClimbParams {
     pub trampoline_level: u32,
-    pub trampoline_base_launch_speed: f64,
     pub trampoline_retention: f64,
     pub trampoline_multiplier: f64,
     pub impact_base_value: f64,
@@ -172,29 +158,7 @@ pub(crate) struct SkyClimbParams {
     pub meteor_mastery_level: u32,
 }
 
-/// Completes the trampoline catch phase and snaps the orb skyward (also igniting Booster Rocket if owned).
-pub(crate) fn complete_catapult(
-    orb: &mut OrbState,
-    catch: &mut TrampolineCatchState,
-    trampoline_flex: &mut f32,
-    trampoline_flex_vel: &mut f32,
-    booster_rocket_level: u32,
-    rocket_burn_duration: f32,
-) {
-    catch.active = false;
-    catch.timer = 0.0;
-    orb.trampoline_contact = 0.0;
-    orb.velocity_y = catch.pending_launch_speed;
-    orb.squash_x = 0.68;
-    *trampoline_flex = 0.0;
-    *trampoline_flex_vel = -15.5;
-    if booster_rocket_level >= 1 && rocket_burn_duration > 0.0 {
-        orb.rocket_burn_remaining = rocket_burn_duration;
-        orb.rocket_burn_duration = rocket_burn_duration;
-    }
-}
-
-/// Integrates gravity, rocket burn, meteor re-entry, apex/landing detection, and trampoline catch/spring.
+/// Integrates gravity, rocket burn, meteor re-entry, apex/landing detection, and instant elastic trampoline rebound.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_sky_climb(
     orb: &mut OrbState,
@@ -204,7 +168,6 @@ pub(crate) fn step_sky_climb(
     arc_beat_record: &mut bool,
     trampoline_flex: &mut f32,
     trampoline_flex_vel: &mut f32,
-    catch: &mut TrampolineCatchState,
     peak_meteor_intensity: &mut f32,
     highest_zone_index: &mut usize,
 ) -> (Vec<LandingEvent>, Vec<PeakEvent>, Vec<ZoneUnlockEvent>) {
@@ -214,17 +177,13 @@ pub(crate) fn step_sky_climb(
         orb.boost = 0.0;
     }
     orb.flash = (orb.flash - 3.5 * dt).max(0.0);
+    orb.trampoline_contact = 0.0;
 
     let mut landings = Vec::new();
     let mut peaks = Vec::new();
     let mut zone_unlocks = Vec::new();
 
-    if !catch.active
-        && orb.altitude <= 0.0
-        && orb.velocity_y <= 0.0
-        && params.trampoline_level == 0
-        && orb.rocket_burn_remaining <= 0.0
-    {
+    if orb.altitude <= 0.0 && orb.velocity_y <= 0.0 && orb.rocket_burn_remaining <= 0.0 {
         orb.altitude = 0.0;
         orb.velocity_y = 0.0;
         orb.meteor_intensity = 0.0;
@@ -234,32 +193,7 @@ pub(crate) fn step_sky_climb(
         let sub_dt = (dt as f64) / (substeps as f64);
 
         for _ in 0..substeps {
-            if catch.active {
-                catch.timer += sub_dt as f32;
-                if catch.timer >= catch.duration {
-                    complete_catapult(
-                        orb,
-                        catch,
-                        trampoline_flex,
-                        trampoline_flex_vel,
-                        params.booster_rocket_level,
-                        params.rocket_burn_duration,
-                    );
-                } else {
-                    let phase = (catch.timer / catch.duration).clamp(0.0, 1.0);
-                    let comp = (phase * PI).sin();
-                    *trampoline_flex = comp * catch.depth;
-                    orb.trampoline_contact = *trampoline_flex;
-                    orb.squash_x = 1.0 + 0.44 * comp;
-                }
-                continue;
-            }
-
-            if orb.altitude <= 0.0
-                && orb.velocity_y <= 0.0
-                && params.trampoline_level == 0
-                && orb.rocket_burn_remaining <= 0.0
-            {
+            if orb.altitude <= 0.0 && orb.velocity_y <= 0.0 && orb.rocket_burn_remaining <= 0.0 {
                 orb.altitude = 0.0;
                 orb.velocity_y = 0.0;
                 orb.meteor_intensity = 0.0;
@@ -357,28 +291,21 @@ pub(crate) fn step_sky_climb(
 
                 let used_trampoline = params.trampoline_level >= 1;
                 if used_trampoline {
-                    let peak_equiv_speed = launch_speed_for_peak_altitude(peak);
-                    let catapult_bonus = 1.0 + 0.20 * (*peak_meteor_intensity as f64);
-                    let effective_retention = (params.trampoline_retention
-                        * (1.0 + 0.08 * (*peak_meteor_intensity as f64)))
-                        .min(0.96);
-                    let pending_launch_speed = (params.trampoline_base_launch_speed
-                        * catapult_bonus)
-                        .max(peak_equiv_speed * effective_retention);
+                    // Pure instant elastic repeat jump maintaining X% of previous bounce height
+                    let retained_height = peak * params.trampoline_retention;
+                    let impact_impulse = 22.0 + 14.0 * (*peak_meteor_intensity);
+                    *trampoline_flex_vel = impact_impulse;
 
-                    catch.active = true;
-                    catch.duration = CATCH_DURATION_SECS;
-                    catch.timer = (sub_dt as f32 * 0.5).min(CATCH_DURATION_SECS * 0.1);
-                    catch.depth = (0.88 + 0.55 * *peak_meteor_intensity).clamp(0.88, 1.45);
-                    catch.pending_launch_speed = pending_launch_speed;
-
-                    let phase = (catch.timer / catch.duration).clamp(0.0, 1.0);
-                    let comp = (phase * PI).sin();
-                    *trampoline_flex = comp * catch.depth;
-                    *trampoline_flex_vel = 0.0;
-                    orb.trampoline_contact = *trampoline_flex;
-                    orb.squash_x = 1.0 + 0.44 * comp;
-                    orb.velocity_y = 0.0;
+                    if retained_height >= MIN_REBOUND_HEIGHT_M {
+                        orb.velocity_y = launch_speed_for_peak_altitude(retained_height);
+                        orb.squash_x = 0.64;
+                        if params.booster_rocket_level >= 1 && params.rocket_burn_duration > 0.0 {
+                            orb.rocket_burn_remaining = params.rocket_burn_duration;
+                            orb.rocket_burn_duration = params.rocket_burn_duration;
+                        }
+                    } else {
+                        orb.velocity_y = 0.0;
+                    }
                 } else {
                     orb.velocity_y = 0.0;
                 }
@@ -396,9 +323,7 @@ pub(crate) fn step_sky_climb(
         }
     }
 
-    if !catch.active {
-        step_trampoline_spring(dt, trampoline_flex, trampoline_flex_vel);
-    }
+    step_trampoline_spring(dt, trampoline_flex, trampoline_flex_vel);
 
     (landings, peaks, zone_unlocks)
 }
