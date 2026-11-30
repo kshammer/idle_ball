@@ -24,18 +24,26 @@ var _velocity_y: float = 0.0
 var _charge: float = 4.0
 var _max_charge: int = 4
 var _best_altitude: float = 0.0
+var _run_best_altitude: float = 0.0
 var _best_altitude_text: String = "0.0m"
 var _flash: float = 0.0
 var _boost: float = 0.0
 var _trampoline_level: int = 0
 var _trampoline_flex: float = 0.0
+var _trampoline_contact: float = 0.0
+var _squash_x: float = 1.0
+var _rocket_burn_remaining: float = 0.0
+var _rocket_burn_duration: float = 0.0
+var _meteor_intensity: float = 0.0
+var _booster_rocket_level: int = 0
 
 # World-anchored effects
-var _trail_alts: Array[float] = []
+var _trail_alts: Array[Dictionary] = []
 var _thruster_rings: Array[Dictionary] = []
 var _landing_ripples: Array[Dictionary] = []
 var _peak_banners: Array[Dictionary] = []
 var _popups: Array[Dictionary] = []
+var _zone_toast: Dictionary = {}
 
 # Feedback flashes & initial prompt
 var _floor_impact_glow: float = 0.0
@@ -44,9 +52,10 @@ var _charge_refill_flash: float = 0.0
 var _hint_alpha: float = 0.80
 var _has_tapped: bool = false
 
-# Reusable StyleBoxFlat for crisp rounded charge bar cells
+# Reusable StyleBoxFlat for crisp rounded charge bar cells & toast banner
 var _bar_bg_style: StyleBoxFlat
 var _cell_style: StyleBoxFlat
+var _toast_style: StyleBoxFlat
 
 
 func _ready() -> void:
@@ -63,6 +72,10 @@ func _init_bar_styles() -> void:
 	_cell_style = StyleBoxFlat.new()
 	_cell_style.set_corner_radius_all(7)
 	_cell_style.set_border_width_all(1)
+
+	_toast_style = StyleBoxFlat.new()
+	_toast_style.set_corner_radius_all(20)
+	_toast_style.set_border_width_all(2)
 
 
 func get_playfield_rect() -> Rect2:
@@ -114,15 +127,22 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_charge = float(hud.get("charge", 4.0))
 		_max_charge = maxi(1, int(hud.get("max_charge", 4)))
 		_best_altitude = float(hud.get("best_altitude", 0.0))
+		_run_best_altitude = float(hud.get("run_best_altitude", _best_altitude))
 		_best_altitude_text = String(hud.get("best_altitude_formatted", "0.0m"))
 		_flash = clampf(float(hud.get("flash", 0.0)), 0.0, 1.0)
 		_boost = clampf(float(hud.get("boost", 0.0)), 0.0, 2.0)
 		_trampoline_level = int(hud.get("trampoline_level", 0))
 		_trampoline_flex = float(hud.get("trampoline_flex", 0.0))
+		_trampoline_contact = float(hud.get("trampoline_contact", 0.0))
+		_squash_x = float(hud.get("squash_x", 1.0))
+		_rocket_burn_remaining = float(hud.get("rocket_burn_remaining", 0.0))
+		_rocket_burn_duration = float(hud.get("rocket_burn_duration", 0.0))
+		_meteor_intensity = clampf(float(hud.get("meteor_intensity", 0.0)), 0.0, 1.0)
+		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		# Keep zoom steady during bounces (zero velocity-based accordion breathing!)
-		var tier_span := maxf(16.0, 14.0 + _best_altitude * 0.45)
+		# Keep zoom steady during bounces using current run's peak (resets cleanly on Prestige!)
+		var tier_span := maxf(16.0, 14.0 + _run_best_altitude * 0.45)
 		var target_span := maxf(tier_span, _altitude * 0.72)
 		_view_span_m = lerpf(_view_span_m, target_span, clampf(dt * 1.2, 0.0, 1.0))
 		var target_cam := maxf(0.0, _altitude - _view_span_m * 0.58)
@@ -135,7 +155,14 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_empty_charge_flash = maxf(0.0, _empty_charge_flash - dt * 2.0)
 		_charge_refill_flash = maxf(0.0, _charge_refill_flash - dt * 1.8)
 
-		_trail_alts.append(_altitude)
+		var sx := clampf(_squash_x, 0.72, 1.42)
+		var sy := 1.0 / sx
+		var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.25) * 48.0
+		_trail_alts.append({
+			"alt": _altitude,
+			"sag_px": contact_sag_px,
+			"sy": sy,
+		})
 		if _trail_alts.size() > MAX_TRAIL_POINTS:
 			_trail_alts.pop_front()
 
@@ -190,6 +217,10 @@ func add_landings(landings: Array) -> void:
 		if not energy_label.is_empty():
 			_spawn_popup(0.0, energy_label, Color(1.0, 0.84, 0.42, 1.0), 1.05, 0.0, 1.35)
 
+		var meteor_mult := float(landing.get("meteor_multiplier", 1.0))
+		if meteor_mult >= 1.25:
+			_spawn_popup(0.0, "SLAM %.1fx" % meteor_mult, Color(0.96, 0.78, 0.50, 1.0), 1.0, -48.0, 0.92)
+
 
 func add_peaks(peaks: Array) -> void:
 	for peak in peaks:
@@ -209,12 +240,28 @@ func add_peaks(peaks: Array) -> void:
 		})
 
 
+func add_zone_unlocks(zone_unlocks: Array) -> void:
+	for u in zone_unlocks:
+		_zone_toast = {
+			"name": String(u.get("zone_name", "")),
+			"multiplier": float(u.get("multiplier", 1.0)),
+			"age": 0.0,
+			"duration": 2.9,
+		}
+
+
 func clear_effects() -> void:
 	_trail_alts.clear()
 	_thruster_rings.clear()
 	_landing_ripples.clear()
 	_peak_banners.clear()
 	_popups.clear()
+	_zone_toast.clear()
+	_trampoline_contact = 0.0
+	_squash_x = 1.0
+	_rocket_burn_remaining = 0.0
+	_rocket_burn_duration = 0.0
+	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
 	_has_tapped = false
@@ -232,6 +279,10 @@ func _advance_effects(dt: float) -> void:
 			item["age"] = float(item["age"]) + dt
 			if float(item["age"]) >= float(item["duration"]):
 				arr.remove_at(i)
+	if not _zone_toast.is_empty():
+		_zone_toast["age"] = float(_zone_toast["age"]) + dt
+		if float(_zone_toast["age"]) >= float(_zone_toast["duration"]):
+			_zone_toast.clear()
 
 
 func _spawn_popup(
@@ -333,15 +384,25 @@ func _draw() -> void:
 	# 6. World-anchored tapered vertical orb trail
 	_draw_orb_trail(rect, cx, orb_r)
 
-	# 7. Hero Vaporwave Orb
-	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) - orb_r)
-	_draw_hero_orb(orb_center, orb_r)
+	# 7. Hero Vaporwave Orb with elastic trampoline contact, squash-and-stretch, thrusters, & meteor slipstream
+	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.25) * 48.0
+	var sx := clampf(_squash_x, 0.72, 1.42)
+	var sy := 1.0 / sx
+	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
 
-	# 8. Peak Apex Banners & Floating +Energy Popups
+	if _meteor_intensity > 0.05:
+		_draw_meteor_slipstream(orb_center, orb_r, sy)
+
+	draw_set_transform(orb_center, 0.0, Vector2(sx, sy))
+	_draw_hero_orb(Vector2.ZERO, orb_r)
+	draw_set_transform(Vector2.ZERO)
+
+	# 8. Peak Apex Banners, Floating +Energy Popups, & Sky Zone Milestone Toast
 	if font != null:
 		_draw_peak_banners(rect, cx, orb_r, font, min_dim)
 		_draw_popups(rect, cx, orb_r, font, min_dim)
-		_draw_tap_prompt(orb_center, orb_r, font, min_dim)
+		_draw_tap_prompt(orb_center, orb_r * sy, font, min_dim)
+		_draw_zone_toast(rect, font, min_dim)
 
 	# 9. Sleek Vaporwave Pulse Charge Bar
 	_draw_charge_bar(rect, font, min_dim)
@@ -454,7 +515,7 @@ func _draw_floor_bar(rect: Rect2, ground_y: float) -> void:
 func _draw_vapor_trampoline(rect: Rect2, ground_y: float) -> void:
 	var left_x := rect.position.x + rect.size.x * 0.14
 	var right_x := rect.position.x + rect.size.x * 0.86
-	var post_h := maxf(46.0, rect.size.y * 0.048)
+	var post_h := maxf(64.0, rect.size.y * 0.052)
 	var left_top := Vector2(left_x, ground_y)
 	var right_top := Vector2(right_x, ground_y)
 	var left_base := Vector2(left_x, ground_y + post_h)
@@ -549,12 +610,41 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 	var col_head := Color(0.46, 0.88, 0.94, 1.0)
 	for i in range(count - 1):
 		var frac := float(i + 1) / float(count)
-		var p0 := Vector2(cx, _alt_to_y(rect, _trail_alts[i]) - orb_r)
-		var p1 := Vector2(cx, _alt_to_y(rect, _trail_alts[i + 1]) - orb_r)
+		var s0: Dictionary = _trail_alts[i]
+		var s1: Dictionary = _trail_alts[i + 1]
+		var p0 := Vector2(cx, _alt_to_y(rect, float(s0["alt"])) + float(s0["sag_px"]) - orb_r * float(s0["sy"]))
+		var p1 := Vector2(cx, _alt_to_y(rect, float(s1["alt"])) + float(s1["sag_px"]) - orb_r * float(s1["sy"]))
 		var seg_col := col_tail.lerp(col_head, frac)
 		var width := maxf(1.6, orb_r * 1.05 * frac * frac)
 		var alpha := 0.34 * frac * frac
 		draw_line(p0, p1, Color(seg_col.r, seg_col.g, seg_col.b, alpha), width, true)
+
+
+func _draw_meteor_slipstream(orb_center: Vector2, orb_r: float, sy: float) -> void:
+	var alpha := clampf(_meteor_intensity * 0.55, 0.0, 0.55)
+	var shock_center := orb_center + Vector2(0.0, orb_r * (sy - 1.0) * 0.35)
+	var shock_r := orb_r * (1.36 + 0.14 * _meteor_intensity)
+
+	# Sleek curved warm sunset-peach/amber aerodynamic bow shock arc underneath the falling orb
+	draw_arc(shock_center, shock_r * 1.12, 0.15 * PI, 0.85 * PI, 28, Color(0.96, 0.72, 0.44, alpha * 0.42), 7.0, true)
+	draw_arc(shock_center, shock_r, 0.15 * PI, 0.85 * PI, 28, Color(0.98, 0.84, 0.56, alpha * 0.92), 2.8, true)
+
+	# Soft glowing tapered heat ribbons trailing upward behind the falling orb
+	var ribbon_offsets := [-orb_r * 0.95, -orb_r * 0.46, orb_r * 0.46, orb_r * 0.95]
+	var ribbon_len := orb_r * (2.5 + 2.4 * _meteor_intensity)
+	for i in range(ribbon_offsets.size()):
+		var rx := float(ribbon_offsets[i])
+		var is_outer := absf(rx) > orb_r * 0.7
+		var start_y := orb_center.y + (orb_r * 0.05 if is_outer else -orb_r * 0.55)
+		var len_scale := 0.85 if is_outer else 1.10
+		var sway := sin(_elapsed * 14.0 + float(i) * 1.65) * 2.2
+		var p_bot := Vector2(orb_center.x + rx, start_y)
+		var p_mid := Vector2(orb_center.x + rx * 0.94 + sway, start_y - ribbon_len * len_scale * 0.48)
+		var p_top := Vector2(orb_center.x + rx * 0.86 - sway * 0.5, start_y - ribbon_len * len_scale)
+		var base_col := Color(0.96, 0.78, 0.50, alpha * 0.72) if is_outer else Color(0.90, 0.46, 0.74, alpha * 0.62)
+		var tip_col := Color(base_col.r, base_col.g, base_col.b, 0.0)
+		draw_line(p_bot, p_mid, base_col, 3.2 if is_outer else 2.4, true)
+		draw_line(p_mid, p_top, tip_col.lerp(base_col, 0.35), 1.4, true)
 
 
 func _draw_hero_orb(center: Vector2, orb_r: float) -> void:
@@ -564,13 +654,129 @@ func _draw_hero_orb(center: Vector2, orb_r: float) -> void:
 	# Calm, soft pastel lo-fi Vaporwave orb (zero harsh strobing)
 	draw_circle(center, outer_r, Color(0.88, 0.46, 0.74, 0.11 + 0.06 * _flash))
 	draw_circle(center, mid_r, Color(0.46, 0.88, 0.94, 0.26 + 0.10 * _flash))
+
+	# Twin Booster Rocket plasma flame plumes streaming downward beneath both nozzles
+	if _rocket_burn_remaining > 0.0:
+		_draw_rocket_plumes(center, orb_r)
+
 	draw_circle(center, orb_r, Color(0.50, 0.88, 0.94, 1.0).lerp(Color(0.94, 0.56, 0.80, 1.0), 0.36))
 	draw_circle(center, orb_r * 0.54, Color(0.96, 0.97, 0.99, 0.92))
+
+	# Twin miniature Vaporwave thruster pods tucked at lower-left/right flanks
+	if _booster_rocket_level >= 1:
+		_draw_booster_thrusters(center, orb_r)
 
 	if _boost > 0.08 or _flash > 0.08:
 		var flare_alpha := clampf(_flash * 0.32 + minf(_boost, 1.0) * 0.22, 0.0, 0.40)
 		var flare_r := orb_r * (1.48 + 0.22 * _flash + 0.14 * minf(_boost, 1.0))
 		draw_arc(center, flare_r, 0.0, TAU, 32, Color(0.86, 0.94, 0.98, flare_alpha), 1.8, true)
+
+
+func _draw_booster_thrusters(center: Vector2, orb_r: float) -> void:
+	var pod_w := orb_r * 0.24
+	var pod_h := orb_r * 0.34
+	var is_burning := _rocket_burn_remaining > 0.0
+	var rim_col := Color(0.96, 0.78, 0.50, 0.95) if is_burning else Color(0.46, 0.88, 0.94, 0.85)
+	var body_col := Color(0.22, 0.14, 0.38, 0.96)
+	var nozzle_col := Color(0.90, 0.46, 0.74, 0.90) if is_burning else Color(0.74, 0.60, 0.96, 0.84)
+
+	for side in [-1.0, 1.0]:
+		var pod_c := center + Vector2(side * orb_r * 0.58, orb_r * 0.42)
+		var pod_pts := PackedVector2Array([
+			pod_c + Vector2(-pod_w * 0.42, -pod_h * 0.55),
+			pod_c + Vector2(pod_w * 0.42, -pod_h * 0.55),
+			pod_c + Vector2(pod_w * 0.58, pod_h * 0.45),
+			pod_c + Vector2(-pod_w * 0.58, pod_h * 0.45),
+		])
+		draw_colored_polygon(pod_pts, body_col)
+		draw_polyline(
+			PackedVector2Array([pod_pts[0], pod_pts[1], pod_pts[2], pod_pts[3], pod_pts[0]]),
+			rim_col,
+			1.5,
+			true
+		)
+		# Flared nozzle bell & pastel trim line
+		var noz_y := pod_c.y + pod_h * 0.48
+		draw_line(
+			Vector2(pod_c.x - pod_w * 0.54, noz_y),
+			Vector2(pod_c.x + pod_w * 0.54, noz_y),
+			nozzle_col,
+			2.6,
+			true
+		)
+		draw_circle(pod_c + Vector2(0.0, -pod_h * 0.12), orb_r * 0.065, rim_col)
+
+
+func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
+	var burn_frac := 1.0
+	if _rocket_burn_duration > 0.0:
+		burn_frac = clampf(_rocket_burn_remaining / _rocket_burn_duration, 0.20, 1.0)
+	var flicker := 0.86 + 0.14 * sin(_elapsed * 20.0)
+	var plume_len := orb_r * (1.85 + 0.95 * burn_frac) * flicker
+
+	for side in [-1.0, 1.0]:
+		var noz := center + Vector2(side * orb_r * 0.58, orb_r * 0.58)
+		var outer_pts := PackedVector2Array([
+			noz + Vector2(-orb_r * 0.21, 0.0),
+			noz + Vector2(orb_r * 0.21, 0.0),
+			noz + Vector2(0.0, plume_len),
+		])
+		var mid_pts := PackedVector2Array([
+			noz + Vector2(-orb_r * 0.13, 0.0),
+			noz + Vector2(orb_r * 0.13, 0.0),
+			noz + Vector2(0.0, plume_len * 0.72),
+		])
+		var core_pts := PackedVector2Array([
+			noz + Vector2(-orb_r * 0.068, 0.0),
+			noz + Vector2(orb_r * 0.068, 0.0),
+			noz + Vector2(0.0, plume_len * 0.42),
+		])
+		draw_colored_polygon(outer_pts, Color(0.96, 0.78, 0.50, 0.68))
+		draw_colored_polygon(mid_pts, Color(0.90, 0.46, 0.74, 0.82))
+		draw_colored_polygon(core_pts, Color(0.84, 0.97, 0.99, 0.94))
+
+
+func _draw_zone_toast(rect: Rect2, font: Font, min_dim: float) -> void:
+	if _zone_toast.is_empty():
+		return
+	var age := float(_zone_toast.get("age", 0.0))
+	var duration := maxf(0.1, float(_zone_toast.get("duration", 2.9)))
+	var t := clampf(age / duration, 0.0, 1.0)
+	var alpha := smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.72, 1.0, t))
+	if alpha <= 0.01:
+		return
+
+	var zone_name := String(_zone_toast.get("name", "")).to_upper()
+	var mult := float(_zone_toast.get("multiplier", 1.0))
+	var text := "ZONE UNLOCKED • %s • %.1fx ENERGY" % [zone_name, mult]
+	var font_sz := clampi(int(round(min_dim * 0.023)), 13, 19)
+	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
+	var pill_w := minf(rect.size.x - 24.0, tw + 44.0)
+	var pill_h := float(font_sz) + 22.0
+	var pill_rect := Rect2(
+		rect.position.x + (rect.size.x - pill_w) * 0.5,
+		rect.position.y + 24.0,
+		pill_w,
+		pill_h
+	)
+
+	_toast_style.bg_color = Color(0.09, 0.045, 0.19, 0.88 * alpha)
+	_toast_style.border_color = Color(0.96, 0.78, 0.50, 0.82 * alpha)
+	draw_style_box(_toast_style, pill_rect)
+
+	var text_pos := Vector2(
+		pill_rect.position.x + (pill_rect.size.x - tw) * 0.5,
+		pill_rect.position.y + pill_rect.size.y * 0.5 + float(font_sz) * 0.35
+	)
+	draw_string(
+		font,
+		text_pos,
+		text,
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		font_sz,
+		Color(0.98, 0.90, 0.68, alpha)
+	)
 
 
 func _draw_peak_banners(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: float) -> void:

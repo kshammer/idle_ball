@@ -13,6 +13,9 @@ var _energy_label: Label
 var _eps_label: Label
 var _alt_label: Label
 var _best_label: Label
+var _zone_label: Label
+var _zone_shards_divider: Label
+var _shards_label: Label
 var _sound_button: Button
 var _reset_button: Button
 
@@ -26,7 +29,7 @@ var _store_badge_label: Label
 var _reset_overlay: Control
 var _autosave_timer: float = 0.0
 var _last_energy_text: String = ""
-var _last_affordable_count: int = -1
+var _last_store_notifications: int = -1
 var _smooth_backdrop_alt: float = 0.0
 var _smooth_backdrop_scroll: float = 0.0
 
@@ -57,7 +60,7 @@ func open_store() -> void:
 	if _store_window == null:
 		return
 	if _sim != null:
-		_store_window.update_store(_sim.get_hud_snapshot(), _sim.get_upgrades())
+		_store_window.update_store(_sim.get_hud_snapshot(), _sim.get_upgrades(), _sim.get_prestige_upgrades())
 	_store_window.open_store()
 
 
@@ -132,6 +135,8 @@ func _build_ui() -> void:
 	_store_window = StoreWindow.new()
 	_store_window.name = "StoreWindow"
 	_store_window.upgrade_selected.connect(_on_upgrade_requested)
+	_store_window.prestige_requested.connect(_on_prestige_requested)
+	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
 	add_child(_store_window)
 
 	# 7. Reset Confirmation Overlay on top of everything (hidden initially)
@@ -229,6 +234,32 @@ func _build_hud_panel() -> PanelContainer:
 	_best_label.add_theme_font_size_override("font_size", 21)
 	_best_label.add_theme_color_override("font_color", Color.hex(0xFFD166FF))
 	stats_row.add_child(_best_label)
+
+	# Compact Zone & Shards row
+	var zone_row := HBoxContainer.new()
+	zone_row.name = "ZoneShardsRow"
+	zone_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	zone_row.add_theme_constant_override("separation", 12)
+	vbox.add_child(zone_row)
+
+	_zone_label = Label.new()
+	_zone_label.name = "ZoneLabel"
+	_zone_label.text = "NEON GRID • 1.0x  (Next: 50m)"
+	_zone_label.add_theme_font_size_override("font_size", 17)
+	_zone_label.add_theme_color_override("font_color", Color(0.84, 0.78, 0.96, 0.92))
+	zone_row.add_child(_zone_label)
+
+	_zone_shards_divider = _make_stat_divider()
+	_zone_shards_divider.visible = false
+	zone_row.add_child(_zone_shards_divider)
+
+	_shards_label = Label.new()
+	_shards_label.name = "ShardsLabel"
+	_shards_label.text = "★ 0 SHARDS"
+	_shards_label.visible = false
+	_shards_label.add_theme_font_size_override("font_size", 17)
+	_shards_label.add_theme_color_override("font_color", Color(0.96, 0.78, 0.50, 0.98))
+	zone_row.add_child(_shards_label)
 
 	return panel
 
@@ -358,7 +389,7 @@ func _build_reset_overlay() -> Control:
 	vbox.add_child(title)
 
 	var desc := Label.new()
-	desc.text = "All Energy, Best Altitude, Trampoline, Thrusters, and Upgrades will return to initial state."
+	desc.text = "All Energy, Best Altitude, Sky Zones, Starlight Shards, Trampoline, Rockets, and Upgrades will return to initial state."
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.add_theme_font_size_override("font_size", 21)
@@ -480,6 +511,11 @@ func _process(delta: float) -> void:
 			if bool(peak.get("is_new_record", false)):
 				_audio.play_upgrade()
 
+	var zone_unlocks: Array = step_result.get("zone_unlocks", [])
+	if not zone_unlocks.is_empty():
+		_arena.add_zone_unlocks(zone_unlocks)
+		_audio.play_upgrade()
+
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt)
 	_sync_backdrop_uniforms(dt)
@@ -523,12 +559,29 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 	_alt_label.text = "ALT %s" % String(hud.get("altitude_formatted", "0.0m"))
 	_best_label.text = "BEST %s" % String(hud.get("best_altitude_formatted", "0.0m"))
 
-	var affordable_count := int(hud.get("affordable_count", 0))
-	if affordable_count != _last_affordable_count:
-		_last_affordable_count = affordable_count
-		_store_badge.visible = affordable_count > 0
-		_store_badge_label.text = str(affordable_count)
-		if affordable_count > 0:
+	var zone_name := String(hud.get("zone_name", "Neon Grid")).to_upper()
+	var zone_mult := float(hud.get("zone_multiplier", 1.0))
+	var next_zone_alt := float(hud.get("next_zone_altitude", -1.0))
+	var next_zone_fmt := String(hud.get("next_zone_altitude_formatted", ""))
+	if next_zone_alt >= 0.0 and not next_zone_fmt.is_empty():
+		_zone_label.text = "%s • %.1fx  (Next: %s)" % [zone_name, zone_mult, next_zone_fmt]
+	else:
+		_zone_label.text = "%s • %.1fx  (MAX ZONE)" % [zone_name, zone_mult]
+
+	var shards := int(hud.get("starlight_shards", 0))
+	var prestige_count := int(hud.get("prestige_count", 0))
+	var show_shards := shards > 0 or prestige_count > 0
+	_shards_label.visible = show_shards
+	_zone_shards_divider.visible = show_shards
+	if show_shards:
+		_shards_label.text = "★ %s SHARDS" % String(hud.get("starlight_shards_formatted", "0"))
+
+	var notifications := int(hud.get("total_store_notifications", 0))
+	if notifications != _last_store_notifications:
+		_last_store_notifications = notifications
+		_store_badge.visible = notifications > 0
+		_store_badge_label.text = str(notifications)
+		if notifications > 0:
 			_store_btn_normal.bg_color = Color(0.08, 0.16, 0.26, 0.92)
 			_store_btn_normal.border_color = Color(0.46, 0.86, 0.92, 0.88)
 		else:
@@ -536,7 +589,7 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 			_store_btn_normal.border_color = Color(0.84, 0.44, 0.72, 0.62)
 
 	if _store_window != null and _store_window.is_open():
-		_store_window.update_store(hud, _sim.get_upgrades())
+		_store_window.update_store(hud, _sim.get_upgrades(), _sim.get_prestige_upgrades())
 
 
 func _on_playfield_tapped() -> void:
@@ -553,6 +606,33 @@ func _on_upgrade_requested(upgrade_key: String) -> void:
 	if _sim == null:
 		return
 	if _sim.buy_upgrade(upgrade_key):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0)
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_prestige_requested() -> void:
+	if _sim == null:
+		return
+	var earned: int = _sim.trigger_prestige()
+	if earned > 0:
+		_audio.play_upgrade()
+		_arena.clear_effects()
+		_smooth_backdrop_alt = 0.0
+		_smooth_backdrop_scroll = 0.0
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0)
+		_sync_backdrop_uniforms()
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_prestige_upgrade_requested(key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.buy_prestige_upgrade(key):
 		_audio.play_upgrade()
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0)
