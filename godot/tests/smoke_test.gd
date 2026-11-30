@@ -454,6 +454,45 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 
+	# 7. Verify Milestone 8: SettingsWindow (4 Themes, 3 Synths, Base64 Save Export/Import)
+	var settings_win: Control = main.get_settings_window()
+	if not _assert_true(settings_win != null, "Expected SettingsWindow in main scene"):
+		main.queue_free()
+		return
+	main.open_settings()
+	if not _assert_true(settings_win.is_open(), "Expected SettingsWindow open after open_settings()"):
+		main.queue_free()
+		return
+	for t_id in range(4):
+		settings_win.set_active_theme(t_id, true)
+		if not _assert_true(settings_win.get_active_theme() == t_id, "Expected active theme == %d" % t_id):
+			main.queue_free()
+			return
+	for s_id in range(3):
+		settings_win.set_active_synth(s_id, true)
+		if not _assert_true(settings_win.get_active_synth() == s_id, "Expected active synth == %d" % s_id):
+			main.queue_free()
+			return
+	settings_win.set_active_theme(0, true)
+	settings_win.set_active_synth(0, true)
+
+	# Base64 export & import round-trip
+	main._on_save_export_requested()
+	var code_input := settings_win.find_child("SaveCodeInput", true, false) as LineEdit
+	if not _assert_true(code_input != null and not code_input.text.is_empty(), "Expected exported Base64 save code"):
+		main.queue_free()
+		return
+	var exported_code := code_input.text
+	main_sim.reset_sim()
+	main._on_save_import_requested(exported_code)
+	if not _assert_true(float(main_sim.get_hud_snapshot().get("best_altitude", 0.0)) >= 100.0, "Expected Base64 import to restore best_altitude >= 100m"):
+		main.queue_free()
+		return
+	main.close_settings()
+	if not _assert_true(not settings_win.is_open(), "Expected SettingsWindow closed after close_settings()"):
+		main.queue_free()
+		return
+
 	main.queue_free()
 	await process_frame
 

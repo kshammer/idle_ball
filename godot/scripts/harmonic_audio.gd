@@ -15,6 +15,8 @@ const PENTATONIC_HZ := [
 
 var _player: AudioStreamPlayer
 var _muted: bool = false
+var _volume_linear: float = 0.85
+var _instrument: int = 0 # 0 = Vapor Sine, 1 = Lo-Fi Rhodes, 2 = Dream Pad
 var _voices: Array[Dictionary] = []
 var _last_bounce_time_sec: float = -10.0
 var _elapsed_sec: float = 0.0
@@ -28,7 +30,7 @@ func _ready() -> void:
 	_player = AudioStreamPlayer.new()
 	_player.name = "SynthPlayer"
 	_player.stream = gen
-	_player.volume_db = -8.5
+	_apply_volume_db()
 	add_child(_player)
 	if AudioServer.get_driver_name() != "Dummy":
 		_player.play()
@@ -99,7 +101,27 @@ func _process(delta: float) -> void:
 
 			var attack := minf(1.0, age / maxf(attack_sec, 0.002))
 			var env := attack * exp(-age * decay) * fade_gain
-			var wave := sin(phase) + harmonic_mix * sin(phase * 2.0) * exp(-age * (decay * 1.6))
+			var wave := 0.0
+			if _instrument == 1:
+				# Lo-Fi Rhodes: warm fundamental + gentle decaying electric-piano bell tines
+				wave = (
+					sin(phase)
+					+ harmonic_mix * 0.85 * sin(phase * 2.0) * exp(-age * (decay * 1.4))
+					+ 0.16 * sin(phase * 3.0) * exp(-age * 16.0)
+					+ 0.07 * sin(phase * 4.0) * exp(-age * 24.0)
+				)
+			elif _instrument == 2:
+				# Dream Pad: velvety fundamental + warm fifth shimmer & soft octave tail
+				var pad_attack := minf(1.0, age / maxf(attack_sec * 2.4, 0.018))
+				env = pad_attack * exp(-age * (decay * 0.68)) * fade_gain
+				wave = (
+					sin(phase) * 0.86
+					+ 0.22 * sin(phase * 1.5) * exp(-age * (decay * 0.9))
+					+ harmonic_mix * 0.90 * sin(phase * 2.0) * exp(-age * (decay * 1.2))
+				)
+			else:
+				# Vapor Sine: pure velvety sine + soft 2nd harmonic
+				wave = sin(phase) + harmonic_mix * sin(phase * 2.0) * exp(-age * (decay * 1.6))
 			sample += wave * amp * env
 
 			v["phase"] = fmod(phase + TAU * cur_freq * inv_rate, TAU)
@@ -120,6 +142,32 @@ func set_muted(muted: bool) -> void:
 
 func is_muted() -> bool:
 	return _muted
+
+
+func set_volume_linear(vol: float) -> void:
+	_volume_linear = clampf(vol, 0.0, 1.0)
+	_apply_volume_db()
+
+
+func get_volume_linear() -> float:
+	return _volume_linear
+
+
+func _apply_volume_db() -> void:
+	if not is_instance_valid(_player):
+		return
+	if _volume_linear <= 0.005:
+		_player.volume_db = -80.0
+	else:
+		_player.volume_db = -8.5 + linear_to_db(_volume_linear)
+
+
+func set_instrument(idx: int) -> void:
+	_instrument = clampi(idx, 0, 2)
+
+
+func get_instrument() -> int:
+	return _instrument
 
 
 func play_bounce(norm_pos: float, speed_ratio: float) -> void:

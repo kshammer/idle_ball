@@ -31,10 +31,15 @@
 - [x] **6 Cosmic Challenges:** Optional rule-twist runs (*AFK Ascent*, *Heavy Gravity 2×*, *Pure Elastic*, *Precision Pulse*, *Freefall Sprint*, *Deep Orbit Trial*) rewarding permanent `+35%` to `+50%` Energy multipliers each.
 - [x] **Astral Beacon Finale (`10Gm`):** 5-stage endgame monument culminating at `10Gm Infinite Vapor` with total playtime stats & victory screen.
 
-### Milestone 8 — App Store Polish (Themes, Synth Packs, Haptics & Settings)
-- [ ] **4 Calm Lo-Fi Color Themes:** *Twilight Vapor* (default), *Kyoto Sakura*, *Mint Cyber*, *Warm Amber* — earned via Milestones/Challenges and selectable in Settings, smoothly tinting backdrop & accents.
-- [ ] **3 Harmonic Synth Instruments:** *Vapor Sine*, *Lo-Fi Rhodes*, *Dream Pad*.
-- [ ] **Settings Modal & Mobile Polish:** Volume slider, Haptics toggle (`Input.vibrate_handheld` on Perfect Bounce / Slam / Unlock), Export/Import Save Code (Base64 JSON backup), and total playtime / lifetime stats panel.
+### Milestone 8 — App Store Polish (Themes, Synth Packs, Haptics & Settings) [DONE]
+- [x] **4 Calm Lo-Fi Color Themes:** *Twilight Vapor* (default), *Kyoto Sakura*, *Mint Cyber*, *Warm Amber* — selectable in Settings, smoothly tinting sky, sun, nebula, and horizon grid while keeping all eye-comfort guarantees.
+- [x] **3 Harmonic Synth Instruments:** *Vapor Sine*, *Lo-Fi Rhodes*, *Dream Pad* + live master SFX volume control.
+- [x] **Settings Modal & Mobile Polish:** Volume slider, Haptics toggle (`Input.vibrate_handheld` on Perfect Bounce / Slam), Base64 Export/Import Save Code backup, persistent `user://skyclimb_prefs.json`, and Lifetime Journey Stats panel.
+
+### Milestone 9 — App Store / Google Play Packaging (Next)
+- [ ] **Mobile Touch & Safe-Area Polish:** Notch / Dynamic Island safe-area insets (`DisplayServer.get_display_safe_area()`), splash icon, and portrait orientation lock.
+- [ ] **Native Store SDK Bridges:** Wire Google Play Billing / StoreKit 2 to *Cosmic Supporter Pack* (`2×` offline, `+1` Lab slot, `24h` offline cap) and AdMob/Unity Ads opt-in hooks to `activate_overdrive()` & `claim_offline_double_bonus()`.
+- [ ] **Cross-Compile Release Artifacts:** `aarch64-linux-android` + `aarch64-apple-ios` Rust release libraries and Godot Android AAB / iOS Xcode export presets.
 
 ---
 

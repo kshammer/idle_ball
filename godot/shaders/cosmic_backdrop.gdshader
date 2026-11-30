@@ -6,6 +6,7 @@ uniform float zone_level : hint_range(0.0, 8.0) = 0.0;
 uniform float biome_progress : hint_range(0.0, 1.0) = 0.0;
 uniform float ground_screens : hint_range(0.0, 20.0) = 0.0;
 uniform float parallax_scroll = 0.0;
+uniform int theme_id = 0;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -39,13 +40,67 @@ void fragment() {
 	float horizon_y = 0.66 + horizon_shift;
 	float ground_presence = 1.0 - smoothstep(0.24, 0.50, bp);
 
-	// 1. Shifting Atmospheric-to-Cosmic Vaporwave Sky
+	// 1. Shifting Atmospheric-to-Cosmic Vaporwave Sky (4 calm lo-fi palettes via theme_id)
 	float sky_t = clamp(uv.y / max(min(horizon_y, 1.0), 0.01), 0.0, 1.0);
 	float deep_t = clamp(max(alt, bp), 0.0, 1.0);
-	vec3 sky_top = mix(vec3(0.055, 0.036, 0.115), vec3(0.015, 0.010, 0.045), deep_t);
-	vec3 sky_purple = mix(vec3(0.140, 0.075, 0.240), vec3(0.048, 0.026, 0.120), deep_t);
-	vec3 sky_rose = mix(vec3(0.320, 0.135, 0.310), vec3(0.115, 0.050, 0.195), deep_t);
-	vec3 sky_horizon = mix(vec3(0.680, 0.300, 0.480), vec3(0.220, 0.120, 0.280), deep_t * 0.80);
+
+	vec3 t_sky_top = vec3(0.055, 0.036, 0.115);
+	vec3 t_sky_mid = vec3(0.140, 0.075, 0.240);
+	vec3 t_sky_low = vec3(0.320, 0.135, 0.310);
+	vec3 t_sky_hor = vec3(0.680, 0.300, 0.480);
+	vec3 t_sun_top = vec3(0.98, 0.82, 0.56);
+	vec3 t_sun_mid = vec3(0.94, 0.54, 0.58);
+	vec3 t_sun_bot = vec3(0.82, 0.34, 0.62);
+	vec3 t_neb_a = vec3(0.22, 0.54, 0.70);
+	vec3 t_neb_b = vec3(0.64, 0.28, 0.56);
+	vec3 t_grid_x = vec3(0.45, 0.72, 0.86);
+	vec3 t_grid_z = vec3(0.72, 0.42, 0.68);
+
+	if (theme_id == 1) {
+		// Kyoto Sakura: serene dusk plum & soft cherry-blossom twilight
+		t_sky_top = vec3(0.075, 0.038, 0.095);
+		t_sky_mid = vec3(0.195, 0.088, 0.190);
+		t_sky_low = vec3(0.390, 0.175, 0.275);
+		t_sky_hor = vec3(0.780, 0.440, 0.560);
+		t_sun_top = vec3(0.99, 0.90, 0.84);
+		t_sun_mid = vec3(0.96, 0.68, 0.76);
+		t_sun_bot = vec3(0.84, 0.42, 0.58);
+		t_neb_a = vec3(0.72, 0.44, 0.62);
+		t_neb_b = vec3(0.88, 0.56, 0.68);
+		t_grid_x = vec3(0.86, 0.62, 0.74);
+		t_grid_z = vec3(0.68, 0.46, 0.72);
+	} else if (theme_id == 2) {
+		// Mint Cyber: cool tranquil deep teal, seafoam & lavender mist
+		t_sky_top = vec3(0.024, 0.068, 0.095);
+		t_sky_mid = vec3(0.055, 0.145, 0.185);
+		t_sky_low = vec3(0.115, 0.265, 0.285);
+		t_sky_hor = vec3(0.280, 0.560, 0.540);
+		t_sun_top = vec3(0.84, 0.98, 0.92);
+		t_sun_mid = vec3(0.46, 0.88, 0.84);
+		t_sun_bot = vec3(0.32, 0.64, 0.78);
+		t_neb_a = vec3(0.22, 0.68, 0.62);
+		t_neb_b = vec3(0.46, 0.44, 0.78);
+		t_grid_x = vec3(0.42, 0.86, 0.78);
+		t_grid_z = vec3(0.48, 0.64, 0.86);
+	} else if (theme_id == 3) {
+		// Warm Amber: cozy lo-fi golden-hour espresso & honey horizon
+		t_sky_top = vec3(0.078, 0.042, 0.052);
+		t_sky_mid = vec3(0.175, 0.092, 0.095);
+		t_sky_low = vec3(0.340, 0.165, 0.140);
+		t_sky_hor = vec3(0.720, 0.410, 0.260);
+		t_sun_top = vec3(1.00, 0.90, 0.62);
+		t_sun_mid = vec3(0.95, 0.64, 0.40);
+		t_sun_bot = vec3(0.80, 0.38, 0.36);
+		t_neb_a = vec3(0.74, 0.52, 0.32);
+		t_neb_b = vec3(0.68, 0.36, 0.42);
+		t_grid_x = vec3(0.88, 0.68, 0.46);
+		t_grid_z = vec3(0.76, 0.46, 0.44);
+	}
+
+	vec3 sky_top = mix(t_sky_top, t_sky_top * 0.32, deep_t);
+	vec3 sky_purple = mix(t_sky_mid, t_sky_mid * 0.36, deep_t);
+	vec3 sky_rose = mix(t_sky_low, t_sky_low * 0.38, deep_t);
+	vec3 sky_horizon = mix(t_sky_hor, t_sky_hor * 0.38, deep_t * 0.80);
 
 	vec3 sky = mix(sky_top, sky_purple, smoothstep(0.0, 0.42, sky_t));
 	sky = mix(sky, sky_rose, smoothstep(0.38, 0.78, sky_t));
@@ -59,7 +114,7 @@ void fragment() {
 		float wave_b = sin(uv.x * 2.4 - neb_y * 3.2 - t * 0.04) * cos(uv.x * 3.8 + neb_y * 1.5);
 		float neb_aqua = smoothstep(-0.15, 0.85, wave_a) * 0.45 + 0.08;
 		float neb_rose = smoothstep(-0.10, 0.90, wave_b) * 0.45 + 0.08;
-		vec3 neb_col = vec3(0.22, 0.54, 0.70) * neb_aqua * 0.16 + vec3(0.64, 0.28, 0.56) * neb_rose * 0.17;
+		vec3 neb_col = t_neb_a * neb_aqua * 0.16 + t_neb_b * neb_rose * 0.17;
 		sky += neb_col * nebula_strength;
 	}
 
@@ -82,15 +137,12 @@ void fragment() {
 		float sun_r = 0.23;
 
 		float sun_bloom = exp(-sun_d * sun_d * 9.5);
-		sky += vec3(0.84, 0.42, 0.56) * sun_bloom * 0.20 * sun_fade;
+		sky += t_sun_mid * sun_bloom * 0.20 * sun_fade;
 
 		float disc_edge = 1.0 - smoothstep(sun_r - 0.008, sun_r + 0.008, sun_d);
 		float sun_v = clamp((uv.y - (sun_center.y - sun_r / 1.65)) / ((2.0 * sun_r) / 1.65), 0.0, 1.0);
-		vec3 sun_top = vec3(0.98, 0.82, 0.56);
-		vec3 sun_mid = vec3(0.94, 0.54, 0.58);
-		vec3 sun_bot = vec3(0.82, 0.34, 0.62);
-		vec3 sun_col = mix(sun_top, sun_mid, smoothstep(0.0, 0.52, sun_v));
-		sun_col = mix(sun_col, sun_bot, smoothstep(0.48, 1.0, sun_v));
+		vec3 sun_col = mix(t_sun_top, t_sun_mid, smoothstep(0.0, 0.52, sun_v));
+		sun_col = mix(sun_col, t_sun_bot, smoothstep(0.48, 1.0, sun_v));
 
 		float lower_half = smoothstep(sun_center.y, sun_center.y + 0.028, uv.y);
 		float lower_prog = clamp((uv.y - sun_center.y) / (sun_r / 1.65), 0.0, 1.0);
@@ -206,12 +258,9 @@ void fragment() {
 		float line_z = 1.0 - smoothstep(0.015, 0.015 + aa_z, cell_z);
 
 		float horizon_fade = smoothstep(0.0, 0.09, uv.y - horizon_y);
-		vec3 col_grid_x = vec3(0.45, 0.72, 0.86);
-		vec3 col_grid_z = vec3(0.72, 0.42, 0.68);
-
-		ground += col_grid_x * line_x * horizon_fade * 0.09;
-		ground += col_grid_z * line_z * horizon_fade * 0.08;
-		ground += vec3(0.48, 0.20, 0.44) * exp(-ground_dy * 16.0) * 0.11;
+		ground += t_grid_x * line_x * horizon_fade * 0.09;
+		ground += t_grid_z * line_z * horizon_fade * 0.08;
+		ground += t_sky_low * exp(-ground_dy * 16.0) * 0.16;
 
 		float is_ground = smoothstep(horizon_y - 0.008, horizon_y + 0.008, uv.y) * ground_presence;
 		bg = mix(sky, ground, is_ground);
@@ -220,7 +269,7 @@ void fragment() {
 		float h_dist = abs(uv.y - horizon_y);
 		float h_core = exp(-h_dist * 260.0);
 		float h_glow = exp(-h_dist * 40.0);
-		vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.10 * sin(uv.x * 3.14159 + t * 0.06));
+		vec3 h_col = mix(t_grid_z, t_grid_x, 0.35 + 0.10 * sin(uv.x * 3.14159 + t * 0.06));
 		bg += h_col * h_glow * 0.12 * ground_presence;
 		bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.35) * h_core * 0.18 * ground_presence;
 	}

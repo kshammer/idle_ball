@@ -1,13 +1,21 @@
 extends Control
 
 const SAVE_PATH := "user://skyclimb_save.json"
+const PREFS_PATH := "user://skyclimb_prefs.json"
 const AUTOSAVE_INTERVAL_SEC := 10.0
+const SettingsWindowScript := preload("res://scripts/settings_window.gd")
 
 var _sim: Node
 var _audio: HarmonicAudio
 var _arena: ArenaView
 var _store_window: StoreWindow
+var _settings_window: Control
 var _backdrop_mat: ShaderMaterial
+
+var _theme_id: int = 0
+var _synth_id: int = 0
+var _sfx_volume: float = 0.85
+var _haptics_enabled: bool = true
 
 var _energy_label: Label
 var _eps_label: Label
@@ -22,6 +30,7 @@ var _zone_progress_bar: ProgressBar
 var _next_goal_label: Label
 var _cosmic_event_label: Label
 var _sound_button: Button
+var _opts_button: Button
 var _reset_button: Button
 
 var _store_button: Button
@@ -52,6 +61,7 @@ func _ready() -> void:
 	_init_simulation()
 	_init_audio()
 	_build_ui()
+	_load_prefs()
 	_load_game()
 	if _sim != null:
 		var boot_done: Array = _sim.tick_clock(int(Time.get_unix_time_from_system()))
@@ -72,6 +82,23 @@ func get_sim() -> Node:
 
 func get_store_window() -> StoreWindow:
 	return _store_window
+
+
+func get_settings_window() -> Control:
+	return _settings_window
+
+
+func open_settings() -> void:
+	if _settings_window == null:
+		return
+	if _sim != null:
+		_settings_window.update_stats(_sim.get_hud_snapshot())
+	_settings_window.open_settings()
+
+
+func close_settings() -> void:
+	if _settings_window != null:
+		_settings_window.close_settings()
 
 
 func open_store() -> void:
@@ -193,6 +220,17 @@ func _build_ui() -> void:
 	_victory_overlay = _build_victory_overlay()
 	add_child(_victory_overlay)
 
+	# 8. Settings & Lifetime Stats Modal (hidden initially)
+	_settings_window = SettingsWindowScript.new()
+	_settings_window.name = "SettingsWindow"
+	_settings_window.theme_selected.connect(_on_theme_selected)
+	_settings_window.synth_selected.connect(_on_synth_selected)
+	_settings_window.volume_changed.connect(_on_volume_changed)
+	_settings_window.haptics_toggled.connect(_on_haptics_toggled)
+	_settings_window.save_export_requested.connect(_on_save_export_requested)
+	_settings_window.save_import_requested.connect(_on_save_import_requested)
+	add_child(_settings_window)
+
 
 func _build_hud_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
@@ -226,6 +264,10 @@ func _build_hud_panel() -> PanelContainer:
 	_sound_button = _make_pill_button("SFX ON", Color(0.46, 0.84, 0.92, 0.60))
 	_sound_button.pressed.connect(_on_sound_pressed)
 	header.add_child(_sound_button)
+
+	_opts_button = _make_pill_button("OPTS", Color(0.76, 0.62, 0.98, 0.65))
+	_opts_button.pressed.connect(open_settings)
+	header.add_child(_opts_button)
 
 	_reset_button = _make_pill_button("RESET", Color(0.88, 0.46, 0.70, 0.60))
 	_reset_button.pressed.connect(_on_reset_pressed)
@@ -713,6 +755,7 @@ func _process(delta: float) -> void:
 			_audio.play_bounce(norm_pos, speed_ratio)
 			if meteor_mult >= 1.45:
 				_audio.play_meteor_slam(clampf((meteor_mult - 1.0) / 1.5, 0.3, 1.0))
+				_vibrate(28)
 
 	var rings: Array = step_result.get("rings", [])
 	if not rings.is_empty():
@@ -807,6 +850,7 @@ func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	_backdrop_mat.set_shader_parameter("biome_progress", _biome_progress_smooth)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
 	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
+	_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
@@ -882,6 +926,8 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 
 	if _store_window != null and _store_window.is_open():
 		_sync_store_window(hud)
+	if _settings_window != null and _settings_window.is_open():
+		_settings_window.update_stats(hud)
 
 
 func _on_playfield_tapped() -> void:
@@ -892,6 +938,7 @@ func _on_playfield_tapped() -> void:
 	if bool(pulse.get("succeeded", false)):
 		if bool(pulse.get("is_perfect", false)):
 			_audio.play_perfect_bounce()
+			_vibrate(22)
 		else:
 			_audio.play_tap()
 	_refresh_ui()
@@ -1072,6 +1119,111 @@ func _on_sound_pressed() -> void:
 	var muted := not _audio.is_muted()
 	_audio.set_muted(muted)
 	_sound_button.text = "MUTED" if muted else "SFX ON"
+
+
+func _vibrate(duration_ms: int) -> void:
+	if not _haptics_enabled:
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	Input.vibrate_handheld(duration_ms)
+
+
+func _on_theme_selected(theme_id: int) -> void:
+	_theme_id = clampi(theme_id, 0, 3)
+	if _backdrop_mat != null:
+		_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
+	_audio.play_tap()
+	_save_prefs()
+
+
+func _on_synth_selected(synth_id: int) -> void:
+	_synth_id = clampi(synth_id, 0, 2)
+	_audio.set_instrument(_synth_id)
+	_audio.play_upgrade()
+	_save_prefs()
+
+
+func _on_volume_changed(vol_linear: float) -> void:
+	_sfx_volume = clampf(vol_linear, 0.0, 1.0)
+	_audio.set_volume_linear(_sfx_volume)
+	_save_prefs()
+
+
+func _on_haptics_toggled(enabled: bool) -> void:
+	_haptics_enabled = enabled
+	if _haptics_enabled:
+		_vibrate(18)
+	_save_prefs()
+
+
+func _on_save_export_requested() -> void:
+	if _sim == null or _settings_window == null:
+		return
+	var now_ts := int(Time.get_unix_time_from_system())
+	var json_str: String = _sim.save_json_at(now_ts)
+	if json_str.is_empty():
+		_settings_window.set_backup_status("Export failed: empty state.", false)
+		return
+	var b64 := Marshalls.utf8_to_base64(json_str)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(b64)
+	_settings_window.set_export_code(b64, "Save code exported & copied to clipboard!")
+
+
+func _on_save_import_requested(code: String) -> void:
+	if _sim == null or _settings_window == null:
+		return
+	if code.is_empty():
+		_settings_window.set_backup_status("Paste a Base64 save code first.", false)
+		return
+	var decoded := Marshalls.base64_to_utf8(code)
+	if decoded.is_empty() or not _sim.load_json(decoded):
+		_settings_window.set_backup_status("Invalid save code — current progress kept.", false)
+		return
+	_audio.play_prestige_chord()
+	_arena.clear_effects()
+	var hud: Dictionary = _sim.get_hud_snapshot()
+	_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+	_sync_backdrop_uniforms(hud, 0.0)
+	_refresh_ui(hud)
+	_save_game()
+	_settings_window.set_backup_status("Save imported successfully!", true)
+
+
+func _save_prefs() -> void:
+	var data := {
+		"theme_id": _theme_id,
+		"synth_id": _synth_id,
+		"sfx_volume": _sfx_volume,
+		"haptics_enabled": _haptics_enabled,
+	}
+	var file := FileAccess.open(PREFS_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(data))
+		file.flush()
+
+
+func _load_prefs() -> void:
+	if FileAccess.file_exists(PREFS_PATH):
+		var file := FileAccess.open(PREFS_PATH, FileAccess.READ)
+		if file != null:
+			var parsed: Variant = JSON.parse_string(file.get_as_text())
+			if parsed is Dictionary:
+				var d: Dictionary = parsed
+				_theme_id = clampi(int(d.get("theme_id", 0)), 0, 3)
+				_synth_id = clampi(int(d.get("synth_id", 0)), 0, 2)
+				_sfx_volume = clampf(float(d.get("sfx_volume", 0.85)), 0.0, 1.0)
+				_haptics_enabled = bool(d.get("haptics_enabled", true))
+	_audio.set_instrument(_synth_id)
+	_audio.set_volume_linear(_sfx_volume)
+	if _backdrop_mat != null:
+		_backdrop_mat.set_shader_parameter("theme_id", _theme_id)
+	if _settings_window != null:
+		_settings_window.set_active_theme(_theme_id, false)
+		_settings_window.set_active_synth(_synth_id, false)
+		_settings_window.set_volume_linear(_sfx_volume)
+		_settings_window.set_haptics_enabled(_haptics_enabled)
 
 
 func _on_reset_pressed() -> void:
