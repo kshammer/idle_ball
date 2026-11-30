@@ -13,6 +13,8 @@ const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 64.0
 const INITIAL_VIEW_SPAN_M := 20.0
+const CAM_SCALE_REF_M := 28.0
+const CAM_SCALE_EXP := 0.78
 const CAM_TARGET_FRAC := 0.54
 const CAM_TOP_MARGIN_FRAC := 0.84
 const CAM_BOT_MARGIN_FRAC := 0.18
@@ -20,8 +22,6 @@ const CAM_BOT_MARGIN_FRAC := 0.18
 # Camera & sky state
 var _camera_alt_m: float = 0.0
 var _view_span_m: float = INITIAL_VIEW_SPAN_M
-var _calm_scale_alt: float = 0.0
-var _last_arc_peak: float = 0.0
 var _parallax_scroll: float = 0.0
 var _elapsed: float = 0.0
 
@@ -172,32 +172,16 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		# Hold view scale STEADY across each bounce (zero up/down accordion zoom pumping!):
-		# - Widens smoothly if the current climb exceeds our recent arc scale.
-		# - Never zooms back in mid-flight; only relaxes gently between smaller arcs or at rest.
-		if _altitude > _calm_scale_alt:
-			_calm_scale_alt = _altitude
-		else:
-			var is_resting := _altitude <= 0.01 and absf(_velocity_y) <= 0.05 and _trampoline_contact <= 0.001
-			if is_resting:
-				_calm_scale_alt = lerpf(_calm_scale_alt, 0.0, 1.0 - exp(-0.85 * dt))
-			elif _last_arc_peak > 0.0 and _calm_scale_alt > _last_arc_peak:
-				_calm_scale_alt = lerpf(_calm_scale_alt, _last_arc_peak, 1.0 - exp(-0.55 * dt))
-
-		var target_span := INITIAL_VIEW_SPAN_M * (1.0 + pow(maxf(_calm_scale_alt, 0.0) / 22.0, 0.78))
-		var span_rate := 4.5 if target_span > _view_span_m else 0.75
-		var span_blend := 1.0 - exp(-span_rate * dt)
-		_view_span_m = exp(lerpf(log(maxf(_view_span_m, 1.0)), log(maxf(target_span, 1.0)), span_blend))
-
-		# Smooth tracking camera: stays rock-solid at 0m near the trampoline, glides smoothly
-		# at constant zoom during high arcs, with hard framing clamps so the orb never leaves screen.
-		var target_cam_alt := maxf(0.0, _altitude - _view_span_m * CAM_TARGET_FRAC)
-		var cam_blend := 1.0 - exp(-8.5 * dt)
+		# Single-state smooth tracking camera: _view_span_m is locked deterministically to
+		# _camera_alt_m (zero secondary scale lag, zero lingering creep after landing or peak!).
+		var target_cam_alt := _solve_cam_alt_for_frac(_altitude, CAM_TARGET_FRAC)
+		var cam_blend := 1.0 - exp(-12.0 * dt)
 		_camera_alt_m = lerpf(_camera_alt_m, target_cam_alt, cam_blend)
 
-		var min_cam_for_top := maxf(0.0, _altitude - _view_span_m * CAM_TOP_MARGIN_FRAC)
-		var max_cam_for_bot := maxf(0.0, _altitude - _view_span_m * CAM_BOT_MARGIN_FRAC)
+		var min_cam_for_top := _solve_cam_alt_for_frac(_altitude, CAM_TOP_MARGIN_FRAC)
+		var max_cam_for_bot := _solve_cam_alt_for_frac(_altitude, CAM_BOT_MARGIN_FRAC)
 		_camera_alt_m = clampf(_camera_alt_m, min_cam_for_top, max_cam_for_bot)
+		_view_span_m = _view_span_for_cam(_camera_alt_m)
 
 		# Keep background stars stationary so foreground motion never conflicts with the static sun/horizon
 		_parallax_scroll = 0.0
@@ -255,7 +239,6 @@ func add_pulse(pulse: Dictionary) -> void:
 
 func add_landings(landings: Array) -> void:
 	for landing in landings:
-		_last_arc_peak = maxf(0.0, float(landing.get("peak_altitude", 0.0)))
 		_floor_impact_glow = 0.32
 		_charge_refill_flash = 0.35
 
@@ -319,8 +302,6 @@ func clear_effects() -> void:
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
-	_calm_scale_alt = 0.0
-	_last_arc_peak = 0.0
 	_parallax_scroll = 0.0
 	_has_tapped = false
 	_hint_alpha = 0.80
@@ -364,6 +345,26 @@ func _spawn_popup(
 	})
 
 
+func _view_span_for_cam(cam_alt_m: float) -> float:
+	if cam_alt_m <= 0.0:
+		return INITIAL_VIEW_SPAN_M
+	return INITIAL_VIEW_SPAN_M * (1.0 + pow(cam_alt_m / CAM_SCALE_REF_M, CAM_SCALE_EXP))
+
+
+func _solve_cam_alt_for_frac(alt_m: float, frac: float) -> float:
+	if alt_m <= frac * INITIAL_VIEW_SPAN_M:
+		return 0.0
+	var c := maxf(0.0, alt_m - frac * INITIAL_VIEW_SPAN_M) * 0.75
+	for _i in range(5):
+		var r := maxf(c / CAM_SCALE_REF_M, 1.0e-6)
+		var s := INITIAL_VIEW_SPAN_M * (1.0 + pow(r, CAM_SCALE_EXP))
+		var ds := (INITIAL_VIEW_SPAN_M * CAM_SCALE_EXP / CAM_SCALE_REF_M) * pow(r, CAM_SCALE_EXP - 1.0)
+		var f := c + frac * s - alt_m
+		var df := 1.0 + frac * ds
+		c = maxf(0.0, c - f / df)
+	return c
+
+
 func _ground_anchor_y(rect: Rect2) -> float:
 	return rect.position.y + rect.size.y * 0.78
 
@@ -380,17 +381,28 @@ func _y_to_alt(rect: Rect2, screen_y: float) -> float:
 	return _camera_alt_m + (_ground_anchor_y(rect) - screen_y) / _px_per_meter(rect)
 
 
-func _compute_ruler_step(span: float) -> float:
-	var target := maxf(span / 4.0, 0.25)
-	var exp10 := floorf(log(target) / log(10.0))
-	var base := pow(10.0, exp10)
-	var norm := target / base
-	var mult := 1.0
-	if norm >= 5.0:
-		mult = 5.0
-	elif norm >= 2.0:
-		mult = 2.0
-	return maxf(1.0, base * mult)
+func _compute_nested_ruler_tiers(span: float) -> Dictionary:
+	# Strictly nested 1, 5, 10, 50, 100, 500... ladder so major ticks are always exact
+	# multiples of minor ticks and intermediate ticks cross-fade seamlessly with zero popping.
+	var ideal := maxf(span / 4.5, 1.0)
+	var exp10 := floorf(log(ideal) / log(10.0))
+	var dec := pow(10.0, exp10)
+	var norm := ideal / dec
+	var minor_step: float
+	var major_step: float
+	if norm < 5.0:
+		minor_step = dec
+		major_step = dec * 5.0
+	else:
+		minor_step = dec * 5.0
+		major_step = dec * 10.0
+	var log_frac := log(ideal / minor_step) / log(major_step / minor_step)
+	var minor_alpha := 1.0 - smoothstep(0.15, 0.85, clampf(log_frac, 0.0, 1.0))
+	return {
+		"minor_step": minor_step,
+		"major_step": major_step,
+		"minor_alpha": minor_alpha,
+	}
 
 
 func _format_ruler_alt(meters: float) -> String:
@@ -478,9 +490,14 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 
 	var top_y := rect.position.y + 12.0
 	var bot_y := minf(_ground_anchor_y(rect) + 2.0, rect.position.y + rect.size.y * 0.84)
-	var step := _compute_ruler_step(_view_span_m)
-	var alt_min := maxf(0.0, ceilf(_y_to_alt(rect, bot_y) / step) * step)
-	var alt_max := floorf(_y_to_alt(rect, top_y) / step) * step
+	var tiers := _compute_nested_ruler_tiers(_view_span_m)
+	var minor_step := float(tiers["minor_step"])
+	var major_step := float(tiers["major_step"])
+	var minor_alpha := float(tiers["minor_alpha"])
+	var draw_step := minor_step if minor_alpha >= 0.03 else major_step
+
+	var alt_min := maxf(0.0, ceilf((_y_to_alt(rect, bot_y) - 1.0e-4) / draw_step) * draw_step)
+	var alt_max := floorf((_y_to_alt(rect, top_y) + 1.0e-4) / draw_step) * draw_step
 	if alt_max < alt_min:
 		return
 
@@ -488,33 +505,38 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 	var label_size := clampi(int(round(min_dim * 0.022)), 13, 18)
 	var alt := alt_min
 	var guard := 0
-	while alt <= alt_max + 0.001 and guard < 24:
+	while alt <= alt_max + draw_step * 0.01 and guard < 40:
 		guard += 1
 		var y := _alt_to_y(rect, alt)
 		if y >= top_y and y <= bot_y:
-			# Soft edge fade near top/bottom of ruler so ticks never pop abruptly
-			var edge_fade := clampf((y - top_y) / 36.0, 0.0, 1.0) * clampf((bot_y - y) / 36.0, 0.0, 1.0)
-			# Quiet right-edge tick notch only (no full-width moving horizontal stripes!)
-			draw_line(
-				Vector2(right_x - 14.0, y),
-				Vector2(right_x, y),
-				Color(0.56, 0.80, 0.88, 0.28 * edge_fade),
-				1.6,
-				true
-			)
-			if font != null:
-				var txt := _format_ruler_alt(alt)
-				var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, label_size).x
-				draw_string(
-					font,
-					Vector2(right_x - 22.0 - tw, y + label_size * 0.34),
-					txt,
-					HORIZONTAL_ALIGNMENT_LEFT,
-					-1,
-					label_size,
-					Color(0.76, 0.84, 0.92, 0.48 * edge_fade)
+			var major_rem := absf(alt - round(alt / major_step) * major_step)
+			var is_major := major_rem <= minor_step * 0.02
+			var tier_alpha := 1.0 if is_major else minor_alpha
+			var top_fade := clampf((y - top_y) / 36.0, 0.0, 1.0)
+			var bot_fade := 1.0 if alt <= 0.01 else clampf((bot_y - y) / 28.0, 0.0, 1.0)
+			var alpha := tier_alpha * top_fade * bot_fade
+			if alpha > 0.02:
+				var tick_len := 14.0 if is_major else 9.0
+				draw_line(
+					Vector2(right_x - tick_len, y),
+					Vector2(right_x, y),
+					Color(0.56, 0.80, 0.88, 0.30 * alpha),
+					1.6 if is_major else 1.2,
+					true
 				)
-		alt += step
+				if font != null:
+					var txt := _format_ruler_alt(alt)
+					var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, label_size).x
+					draw_string(
+						font,
+						Vector2(right_x - 22.0 - tw, y + label_size * 0.34),
+						txt,
+						HORIZONTAL_ALIGNMENT_LEFT,
+						-1,
+						label_size,
+						Color(0.76, 0.84, 0.92, 0.50 * alpha)
+					)
+		alt += draw_step
 
 
 func _draw_best_record_line(rect: Rect2, font: Font, min_dim: float) -> void:
