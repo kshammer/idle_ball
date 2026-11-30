@@ -1,7 +1,8 @@
 use godot::prelude::*;
 use idle_core::{
-    ChamberMode, LandingEvent, PeakEvent, PulseEvent, Simulation, UpgradeId, UpgradeView,
-    format_altitude, format_number, format_rate,
+    ChamberMode, LandingEvent, PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent,
+    Simulation, UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number,
+    format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -29,7 +30,7 @@ impl INode for IdleSim {
 
 #[godot_api]
 impl IdleSim {
-    /// Advances the simulation by `dt` seconds and returns landing, peak, and auto-pulse events.
+    /// Advances the simulation by `dt` seconds and returns landing, peak, auto-pulse, and zone-unlock events.
     #[func]
     pub fn step_sim(&mut self, dt: f64) -> VarDictionary {
         let output = self.sim.step(dt as f32);
@@ -37,11 +38,17 @@ impl IdleSim {
         let peaks: Array<VarDictionary> = output.peaks.iter().map(peak_to_dict).collect();
         let auto_pulses: Array<VarDictionary> =
             output.auto_pulses.iter().map(pulse_to_dict).collect();
+        let zone_unlocks: Array<VarDictionary> = output
+            .zone_unlocks
+            .iter()
+            .map(zone_unlock_to_dict)
+            .collect();
 
         vdict! {
             "landings" => &landings,
             "peaks" => &peaks,
             "auto_pulses" => &auto_pulses,
+            "zone_unlocks" => &zone_unlocks,
         }
     }
 
@@ -71,6 +78,10 @@ impl IdleSim {
         let chamber_mode = match self.sim.chamber_mode() {
             ChamberMode::SkyClimb => "SkyClimb",
         };
+        let zone = self.sim.sky_zone();
+        let next_zone = self.sim.next_sky_zone();
+        let next_zone_alt_fmt =
+            next_zone.map_or_else(String::new, |z| format_altitude(z.min_altitude));
 
         vdict! {
             "energy" => energy,
@@ -96,6 +107,33 @@ impl IdleSim {
             "trampoline_flex" => f64::from(self.sim.trampoline_flex()),
             "auto_pulse_level" => i64::from(self.sim.auto_pulse_level()),
             "affordable_count" => i64::from(self.sim.affordable_upgrade_count()),
+            "trampoline_contact" => f64::from(orb.trampoline_contact),
+            "squash_x" => f64::from(orb.squash_x),
+            "rocket_burn_remaining" => f64::from(orb.rocket_burn_remaining),
+            "rocket_burn_duration" => f64::from(orb.rocket_burn_duration),
+            "meteor_intensity" => f64::from(orb.meteor_intensity),
+            "booster_rocket_level" => i64::from(self.sim.booster_rocket_level()),
+            "run_best_altitude" => self.sim.run_best_altitude(),
+            "run_best_altitude_formatted" => format_altitude(self.sim.run_best_altitude()).as_str(),
+            "zone_index" => zone.index as i64,
+            "zone_name" => zone.name,
+            "zone_multiplier" => zone.multiplier,
+            "next_zone_name" => next_zone.map_or("", |z| z.name),
+            "next_zone_altitude" => next_zone.map_or(-1.0, |z| z.min_altitude),
+            "next_zone_altitude_formatted" => next_zone_alt_fmt.as_str(),
+            "starlight_shards" => self.sim.starlight_shards() as i64,
+            "starlight_shards_formatted" => format_number(self.sim.starlight_shards() as f64).as_str(),
+            "prestige_count" => i64::from(self.sim.prestige_count()),
+            "can_prestige" => self.sim.can_prestige(),
+            "pending_prestige_shards" => self.sim.pending_prestige_shards() as i64,
+            "pending_prestige_shards_formatted" => format_number(self.sim.pending_prestige_shards() as f64).as_str(),
+            "prestige_min_altitude" => idle_core::PRESTIGE_MIN_ALTITUDE,
+            "affordable_prestige_count" => i64::from(self.sim.affordable_prestige_count()),
+            "total_store_notifications" => i64::from(
+                self.sim.affordable_upgrade_count()
+                    + self.sim.affordable_prestige_count()
+                    + u32::from(self.sim.can_prestige()),
+            ),
         }
     }
 
@@ -103,6 +141,31 @@ impl IdleSim {
     #[func]
     pub fn get_upgrades(&self) -> Array<VarDictionary> {
         self.sim.upgrades().iter().map(upgrade_to_dict).collect()
+    }
+
+    /// Returns UI snapshot dictionaries for all permanent prestige upgrades in canonical order.
+    #[func]
+    pub fn get_prestige_upgrades(&self) -> Array<VarDictionary> {
+        self.sim
+            .prestige_upgrades()
+            .iter()
+            .map(prestige_upgrade_to_dict)
+            .collect()
+    }
+
+    /// Attempts to purchase one level of the permanent prestige upgrade identified by `key`.
+    #[func]
+    pub fn buy_prestige_upgrade(&mut self, key: GString) -> bool {
+        let Some(id) = PrestigeUpgradeId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.buy_prestige_upgrade(id)
+    }
+
+    /// Performs a Horizon Shift prestige and returns the Starlight Shards awarded.
+    #[func]
+    pub fn trigger_prestige(&mut self) -> i64 {
+        self.sim.prestige() as i64
     }
 
     /// Serializes the current simulation state to versioned JSON.
@@ -156,6 +219,15 @@ fn landing_to_dict(landing: &LandingEvent) -> VarDictionary {
         "energy_label" => format_gain_label(landing.energy_gained).as_str(),
         "used_trampoline" => landing.used_trampoline,
         "impact_speed" => landing.impact_speed,
+        "meteor_multiplier" => landing.meteor_multiplier,
+    }
+}
+
+fn zone_unlock_to_dict(zone: &ZoneUnlockEvent) -> VarDictionary {
+    vdict! {
+        "zone_index" => zone.zone_index as i64,
+        "zone_name" => zone.zone_name,
+        "multiplier" => zone.multiplier,
     }
 }
 
@@ -191,6 +263,19 @@ fn upgrade_to_dict(upgrade: &UpgradeView) -> VarDictionary {
         "can_afford" => upgrade.can_afford,
         "is_maxed" => upgrade.is_maxed,
         "is_unlock" => upgrade.is_unlock,
+    }
+}
+
+fn prestige_upgrade_to_dict(upgrade: &PrestigeUpgradeView) -> VarDictionary {
+    vdict! {
+        "key" => upgrade.key,
+        "name" => upgrade.name,
+        "description" => upgrade.description,
+        "level" => i64::from(upgrade.level),
+        "cost_shards" => upgrade.cost_shards as i64,
+        "cost_formatted" => upgrade.cost_formatted.as_str(),
+        "effect_label" => upgrade.effect_label.as_str(),
+        "can_afford" => upgrade.can_afford,
     }
 }
 

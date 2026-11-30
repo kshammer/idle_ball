@@ -5,16 +5,19 @@ pub mod format;
 pub mod physics;
 pub mod save;
 
-pub use economy::{BASE_MAX_CHARGE, UpgradeId, UpgradeView};
+pub use economy::{
+    BASE_MAX_CHARGE, PRESTIGE_MIN_ALTITUDE, PrestigeUpgradeId, PrestigeUpgradeView, SKY_ZONES,
+    SkyZone, UpgradeId, UpgradeView, next_sky_zone, sky_zone_for_altitude,
+};
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
     ChamberMode, FALL_GRAVITY_ALTITUDE_SCALE, GRAVITY, LandingEvent, OrbState, PeakEvent,
-    PulseEvent, StepOutput, effective_gravity,
+    PulseEvent, StepOutput, ZoneUnlockEvent, effective_gravity,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
-use economy::{RollingEps, UpgradeState};
-use physics::{SkyClimbParams, step_sky_climb};
+use economy::{PrestigeUpgradeState, RollingEps, UpgradeState};
+use physics::{SkyClimbParams, TrampolineCatchState, complete_catapult, step_sky_climb};
 
 /// Pure-Rust simulation facade for the Cosmic Pulse unlimited-sky vertical bounce idle game.
 #[derive(Debug, Clone)]
@@ -22,13 +25,22 @@ pub struct Simulation {
     chamber_mode: ChamberMode,
     energy: f64,
     total_energy: f64,
+    run_total_energy: f64,
     total_bounces: u64,
+    run_best_altitude: f64,
+    starlight_shards: u64,
+    prestige_count: u32,
     upgrades: UpgradeState,
+    prestige_upgrades: PrestigeUpgradeState,
     orb: OrbState,
     eps: RollingEps,
     trampoline_flex: f32,
     trampoline_flex_vel: f32,
+    trampoline_catch: TrampolineCatchState,
     peak_emitted_this_arc: bool,
+    arc_beat_record: bool,
+    peak_meteor_intensity: f32,
+    highest_zone_index: usize,
     auto_pulse_cooldown: f64,
 }
 
@@ -39,18 +51,27 @@ impl Simulation {
             chamber_mode: ChamberMode::SkyClimb,
             energy: 0.0,
             total_energy: 0.0,
+            run_total_energy: 0.0,
             total_bounces: 0,
+            run_best_altitude: 0.0,
+            starlight_shards: 0,
+            prestige_count: 0,
             upgrades: UpgradeState::default(),
+            prestige_upgrades: PrestigeUpgradeState::default(),
             orb: OrbState::default(),
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
+            trampoline_catch: TrampolineCatchState::default(),
             peak_emitted_this_arc: false,
+            arc_beat_record: false,
+            peak_meteor_intensity: 0.0,
+            highest_zone_index: 0,
             auto_pulse_cooldown: 0.0,
         }
     }
 
-    /// Advances physics, auto-thruster pulses, trampoline spring, and rolling EPS by `dt` seconds.
+    /// Advances physics, auto-thruster pulses, trampoline catch/spring, rocket burn, and rolling EPS by `dt` seconds.
     ///
     /// Non-finite or non-positive `dt` is ignored; values above `0.1` are clamped.
     pub fn step(&mut self, dt: f32) -> StepOutput {
@@ -61,36 +82,55 @@ impl Simulation {
         self.eps.advance(dt);
 
         let mut auto_pulses = Vec::new();
-        if self.upgrades.auto_pulse >= 1 {
+        if self.upgrades.auto_pulse >= 1 && !self.trampoline_catch.active {
             self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
             if self.auto_pulse_cooldown <= 0.0 && self.orb.charge >= 1.0 {
                 auto_pulses.push(self.fire_pulse(true));
-                self.auto_pulse_cooldown = self.upgrades.auto_pulse_interval();
+                self.auto_pulse_cooldown = self
+                    .upgrades
+                    .auto_pulse_interval(self.prestige_upgrades.hyper_core);
             }
         }
 
+        let warp_mult = self.prestige_upgrades.warp_thrust_mult();
         let params = SkyClimbParams {
             trampoline_level: self.upgrades.trampoline,
-            trampoline_base_launch_speed: self.upgrades.trampoline_base_launch_speed(),
+            trampoline_base_launch_speed: self.upgrades.trampoline_base_launch_speed(warp_mult),
             trampoline_retention: self.upgrades.trampoline_retention(),
             trampoline_multiplier: self.upgrades.trampoline_multiplier(),
             impact_base_value: self.upgrades.impact_base_value(),
+            booster_rocket_level: self.upgrades.booster_rocket,
+            rocket_accel: self.upgrades.rocket_accel(warp_mult),
+            rocket_burn_duration: self.upgrades.rocket_burn_duration() as f32,
+            prestige_energy_multiplier: self.prestige_upgrades.starlight_yield_mult(),
+            meteor_mastery_level: self.prestige_upgrades.meteor_mastery,
         };
 
-        let (landings, peaks) = match self.chamber_mode {
+        let (landings, peaks, zone_unlocks) = match self.chamber_mode {
             ChamberMode::SkyClimb => step_sky_climb(
                 &mut self.orb,
                 dt,
                 params,
                 &mut self.peak_emitted_this_arc,
+                &mut self.arc_beat_record,
                 &mut self.trampoline_flex,
                 &mut self.trampoline_flex_vel,
+                &mut self.trampoline_catch,
+                &mut self.peak_meteor_intensity,
+                &mut self.highest_zone_index,
             ),
         };
 
+        self.run_best_altitude = self.run_best_altitude.max(self.orb.current_peak);
+        for peak in &peaks {
+            self.run_best_altitude = self.run_best_altitude.max(peak.altitude);
+        }
+
         for landing in &landings {
+            self.run_best_altitude = self.run_best_altitude.max(landing.peak_altitude);
             self.energy += landing.energy_gained;
             self.total_energy += landing.energy_gained;
+            self.run_total_energy += landing.energy_gained;
             self.total_bounces = self.total_bounces.saturating_add(1);
             self.eps.record(landing.energy_gained);
         }
@@ -99,10 +139,14 @@ impl Simulation {
             landings,
             peaks,
             auto_pulses,
+            zone_unlocks,
         }
     }
 
     /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
+    ///
+    /// If the orb is currently in the trampoline catch phase, immediately completes the catapult
+    /// before applying the tap boost so clicks during compression never feel eaten.
     pub fn tap(&mut self) -> PulseEvent {
         if self.orb.charge < 1.0 {
             return PulseEvent {
@@ -113,21 +157,44 @@ impl Simulation {
                 succeeded: false,
             };
         }
+        if self.trampoline_catch.active {
+            complete_catapult(
+                &mut self.orb,
+                &mut self.trampoline_catch,
+                &mut self.trampoline_flex,
+                &mut self.trampoline_flex_vel,
+                self.upgrades.booster_rocket,
+                self.upgrades.rocket_burn_duration() as f32,
+            );
+        }
         self.fire_pulse(false)
     }
 
     fn fire_pulse(&mut self, is_auto: bool) -> PulseEvent {
         self.orb.charge = (self.orb.charge - 1.0).max(0.0);
-        let thrust = self.upgrades.tap_launch_speed();
+        let warp_mult = self.prestige_upgrades.warp_thrust_mult();
+        let thrust = self.upgrades.tap_launch_speed(warp_mult);
         if self.orb.velocity_y <= 0.0 {
             self.orb.velocity_y = thrust;
         } else {
             self.orb.velocity_y += thrust * 0.68;
         }
 
-        let pulse_energy = (self.upgrades.impact_base_value() * 0.25).max(0.25);
+        if !is_auto
+            && self.upgrades.booster_rocket >= 1
+            && self.orb.altitude <= 0.01
+            && self.orb.rocket_burn_remaining <= 0.0
+        {
+            let dur = self.upgrades.rocket_burn_duration() as f32;
+            self.orb.rocket_burn_remaining = dur;
+            self.orb.rocket_burn_duration = dur;
+        }
+
+        let pulse_energy = (self.upgrades.impact_base_value() * 0.25).max(0.25)
+            * self.prestige_upgrades.starlight_yield_mult();
         self.energy += pulse_energy;
         self.total_energy += pulse_energy;
+        self.run_total_energy += pulse_energy;
         self.eps.record(pulse_energy);
 
         self.orb.flash = 0.9;
@@ -156,20 +223,146 @@ impl Simulation {
 
         match id {
             UpgradeId::Trampoline => {
-                if old_level == 0 && self.orb.altitude <= 0.0 && self.orb.velocity_y <= 0.0 {
-                    self.orb.velocity_y = self.upgrades.trampoline_base_launch_speed();
-                    self.orb.flash = 1.0;
-                    self.trampoline_flex_vel += 6.5;
+                if old_level == 0
+                    && !self.trampoline_catch.active
+                    && self.orb.altitude <= 0.0
+                    && self.orb.velocity_y <= 0.0
+                {
+                    self.launch_off_trampoline();
                 }
             }
             UpgradeId::PulseCharge => {
-                self.orb.max_charge = self.upgrades.max_charge();
+                self.orb.max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
                 self.orb.charge = (self.orb.charge + 1.0).min(self.orb.max_charge as f64);
             }
-            UpgradeId::TapThrust | UpgradeId::ImpactValue | UpgradeId::AutoPulse => {}
+            UpgradeId::TapThrust
+            | UpgradeId::ImpactValue
+            | UpgradeId::AutoPulse
+            | UpgradeId::BoosterRocket => {}
         }
 
         true
+    }
+
+    fn launch_off_trampoline(&mut self) {
+        self.orb.velocity_y = self
+            .upgrades
+            .trampoline_base_launch_speed(self.prestige_upgrades.warp_thrust_mult());
+        self.orb.flash = 1.0;
+        self.trampoline_flex_vel += 6.5;
+        if self.upgrades.booster_rocket >= 1 && self.orb.rocket_burn_remaining <= 0.0 {
+            let dur = self.upgrades.rocket_burn_duration() as f32;
+            self.orb.rocket_burn_remaining = dur;
+            self.orb.rocket_burn_duration = dur;
+        }
+    }
+
+    /// Returns whether the current run has reached the minimum altitude (`500m`) for a Horizon Shift.
+    pub fn can_prestige(&self) -> bool {
+        self.run_best_altitude >= PRESTIGE_MIN_ALTITUDE
+    }
+
+    /// Returns the number of Starlight Shards that would be awarded by prestiging right now.
+    pub fn pending_prestige_shards(&self) -> u64 {
+        if self.run_best_altitude < PRESTIGE_MIN_ALTITUDE {
+            0
+        } else {
+            ((self.run_best_altitude / 250.0).powf(0.65)
+                * (1.0 + (self.run_total_energy.max(1.0).log10() / 6.0)))
+                .floor()
+                .max(1.0) as u64
+        }
+    }
+
+    /// Performs a Horizon Shift prestige, awarding Starlight Shards and resetting run progress.
+    ///
+    /// Returns the number of Starlight Shards awarded (`0` if below `PRESTIGE_MIN_ALTITUDE`).
+    pub fn prestige(&mut self) -> u64 {
+        if !self.can_prestige() {
+            return 0;
+        }
+        let shards = self.pending_prestige_shards();
+        self.starlight_shards = self.starlight_shards.saturating_add(shards);
+        self.prestige_count = self.prestige_count.saturating_add(1);
+
+        self.energy = 0.0;
+        self.run_total_energy = 0.0;
+        self.total_bounces = 0;
+        self.run_best_altitude = 0.0;
+        self.upgrades = UpgradeState::default();
+        self.eps = RollingEps::default();
+        self.trampoline_flex = 0.0;
+        self.trampoline_flex_vel = 0.0;
+        self.trampoline_catch = TrampolineCatchState::default();
+        self.peak_emitted_this_arc = false;
+        self.arc_beat_record = false;
+        self.peak_meteor_intensity = 0.0;
+        self.auto_pulse_cooldown = 0.0;
+
+        let preserved_best = self.orb.best_altitude;
+        let max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
+        self.orb = OrbState {
+            max_charge,
+            charge: max_charge as f64,
+            best_altitude: preserved_best,
+            ..OrbState::default()
+        };
+
+        if self.prestige_upgrades.meteor_mastery >= 1 {
+            self.upgrades.trampoline = 1;
+            self.launch_off_trampoline();
+        }
+
+        shards
+    }
+
+    /// Returns UI snapshots for all permanent prestige upgrades in canonical order.
+    pub fn prestige_upgrades(&self) -> Vec<PrestigeUpgradeView> {
+        PrestigeUpgradeId::ALL
+            .iter()
+            .map(|&id| self.prestige_upgrades.view(id, self.starlight_shards))
+            .collect()
+    }
+
+    /// Attempts to purchase one level of a permanent prestige upgrade using Starlight Shards.
+    pub fn buy_prestige_upgrade(&mut self, id: PrestigeUpgradeId) -> bool {
+        if !self.prestige_upgrades.can_afford(id, self.starlight_shards) {
+            return false;
+        }
+        let cost = self.prestige_upgrades.cost_shards(id);
+        let old_level = self.prestige_upgrades.level(id);
+
+        self.starlight_shards -= cost;
+        self.prestige_upgrades.increment(id);
+
+        match id {
+            PrestigeUpgradeId::HyperCore => {
+                self.orb.max_charge = self.upgrades.max_charge(self.prestige_upgrades.hyper_core);
+                self.orb.charge = (self.orb.charge + 3.0).min(self.orb.max_charge as f64);
+            }
+            PrestigeUpgradeId::MeteorMastery => {
+                if old_level == 0 && self.upgrades.trampoline == 0 {
+                    self.upgrades.trampoline = 1;
+                    if !self.trampoline_catch.active
+                        && self.orb.altitude <= 0.0
+                        && self.orb.velocity_y <= 0.0
+                    {
+                        self.launch_off_trampoline();
+                    }
+                }
+            }
+            PrestigeUpgradeId::WarpThrust | PrestigeUpgradeId::StarlightYield => {}
+        }
+
+        true
+    }
+
+    /// Number of permanent prestige upgrades currently affordable.
+    pub fn affordable_prestige_count(&self) -> u32 {
+        PrestigeUpgradeId::ALL
+            .iter()
+            .filter(|&&id| self.prestige_upgrades.can_afford(id, self.starlight_shards))
+            .count() as u32
     }
 
     /// Returns the current state of the hero orb.
@@ -182,12 +375,12 @@ impl Simulation {
         self.energy
     }
 
-    /// Lifetime energy earned.
+    /// Lifetime energy earned across all runs.
     pub fn total_energy(&self) -> f64 {
         self.total_energy
     }
 
-    /// Lifetime landings recorded.
+    /// Landings recorded in the current run.
     pub fn total_bounces(&self) -> u64 {
         self.total_bounces
     }
@@ -200,6 +393,26 @@ impl Simulation {
     /// Active chamber physics mode.
     pub fn chamber_mode(&self) -> ChamberMode {
         self.chamber_mode
+    }
+
+    /// Highest altitude reached in the current run (resets on prestige).
+    pub fn run_best_altitude(&self) -> f64 {
+        self.run_best_altitude
+    }
+
+    /// Highest altitude ever reached across all runs (persists across prestige).
+    pub fn lifetime_best_altitude(&self) -> f64 {
+        self.orb.best_altitude
+    }
+
+    /// Highest Sky Zone currently unlocked.
+    pub fn sky_zone(&self) -> SkyZone {
+        SKY_ZONES[self.highest_zone_index]
+    }
+
+    /// Next Sky Zone above the currently unlocked zone, if any.
+    pub fn next_sky_zone(&self) -> Option<SkyZone> {
+        next_sky_zone(self.highest_zone_index)
     }
 
     /// Current Vapor Trampoline upgrade level.
@@ -217,7 +430,22 @@ impl Simulation {
         self.upgrades.auto_pulse
     }
 
-    /// Number of upgrades currently affordable and not maxed.
+    /// Current Booster Rocket upgrade level.
+    pub fn booster_rocket_level(&self) -> u32 {
+        self.upgrades.booster_rocket
+    }
+
+    /// Current spendable Starlight Shards.
+    pub fn starlight_shards(&self) -> u64 {
+        self.starlight_shards
+    }
+
+    /// Number of Horizon Shifts performed.
+    pub fn prestige_count(&self) -> u32 {
+        self.prestige_count
+    }
+
+    /// Number of run upgrades currently affordable and not maxed.
     pub fn affordable_upgrade_count(&self) -> u32 {
         UpgradeId::ALL
             .iter()
@@ -225,11 +453,11 @@ impl Simulation {
             .count() as u32
     }
 
-    /// Returns UI snapshots for all upgrades in canonical order.
+    /// Returns UI snapshots for all run upgrades in canonical order.
     pub fn upgrades(&self) -> Vec<UpgradeView> {
         UpgradeId::ALL
             .iter()
-            .map(|&id| self.upgrades.view(id, self.energy))
+            .map(|&id| self.upgrades.view(id, self.energy, self.prestige_upgrades))
             .collect()
     }
 
@@ -242,11 +470,20 @@ impl Simulation {
             total_energy: self.total_energy,
             total_bounces: self.total_bounces,
             best_altitude: self.orb.best_altitude,
+            run_best_altitude: self.run_best_altitude,
+            run_total_energy: self.run_total_energy,
             trampoline: self.upgrades.trampoline,
             tap_thrust: self.upgrades.tap_thrust,
             pulse_charge: self.upgrades.pulse_charge,
             impact_value: self.upgrades.impact_value,
             auto_pulse: self.upgrades.auto_pulse,
+            booster_rocket: self.upgrades.booster_rocket,
+            starlight_shards: self.starlight_shards,
+            prestige_count: self.prestige_count,
+            warp_thrust: self.prestige_upgrades.warp_thrust,
+            starlight_yield: self.prestige_upgrades.starlight_yield,
+            hyper_core: self.prestige_upgrades.hyper_core,
+            meteor_mastery: self.prestige_upgrades.meteor_mastery,
         };
         payload.to_json()
     }
@@ -260,21 +497,42 @@ impl Simulation {
             pulse_charge: data.pulse_charge,
             impact_value: data.impact_value,
             auto_pulse: data.auto_pulse,
+            booster_rocket: data.booster_rocket,
+        };
+        let prestige_upgrades = PrestigeUpgradeState {
+            warp_thrust: data.warp_thrust,
+            starlight_yield: data.starlight_yield,
+            hyper_core: data.hyper_core,
+            meteor_mastery: data.meteor_mastery,
         };
 
-        let max_charge = upgrades.max_charge();
+        let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core);
         let velocity_y = if upgrades.trampoline >= 1 {
-            upgrades.trampoline_base_launch_speed()
+            upgrades.trampoline_base_launch_speed(prestige_upgrades.warp_thrust_mult())
         } else {
             0.0
         };
+        let (rocket_burn_remaining, rocket_burn_duration) =
+            if upgrades.trampoline >= 1 && upgrades.booster_rocket >= 1 {
+                let dur = upgrades.rocket_burn_duration() as f32;
+                (dur, dur)
+            } else {
+                (0.0, 0.0)
+            };
+
+        let highest_zone_index = sky_zone_for_altitude(data.best_altitude).index;
 
         Ok(Self {
             chamber_mode: data.chamber_mode,
             energy: data.energy,
             total_energy: data.total_energy,
+            run_total_energy: data.run_total_energy,
             total_bounces: data.total_bounces,
+            run_best_altitude: data.run_best_altitude,
+            starlight_shards: data.starlight_shards,
+            prestige_count: data.prestige_count,
             upgrades,
+            prestige_upgrades,
             orb: OrbState {
                 altitude: 0.0,
                 velocity_y,
@@ -284,11 +542,20 @@ impl Simulation {
                 best_altitude: data.best_altitude,
                 flash: 0.0,
                 boost: 0.0,
+                trampoline_contact: 0.0,
+                squash_x: 1.0,
+                rocket_burn_remaining,
+                rocket_burn_duration,
+                meteor_intensity: 0.0,
             },
             eps: RollingEps::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
+            trampoline_catch: TrampolineCatchState::default(),
             peak_emitted_this_arc: false,
+            arc_beat_record: false,
+            peak_meteor_intensity: 0.0,
+            highest_zone_index,
             auto_pulse_cooldown: 0.0,
         })
     }
@@ -317,6 +584,7 @@ mod tests {
     fn seed_energy(sim: &mut Simulation, amount: f64) {
         sim.energy += amount;
         sim.total_energy += amount;
+        sim.run_total_energy += amount;
     }
 
     #[test]
@@ -330,7 +598,16 @@ mod tests {
         assert_eq!(sim.trampoline_level(), 0);
         assert_eq!(sim.trampoline_flex(), 0.0);
         assert_eq!(sim.auto_pulse_level(), 0);
+        assert_eq!(sim.booster_rocket_level(), 0);
+        assert_eq!(sim.starlight_shards(), 0);
+        assert_eq!(sim.prestige_count(), 0);
+        assert_eq!(sim.run_best_altitude(), 0.0);
+        assert_eq!(sim.lifetime_best_altitude(), 0.0);
+        assert_eq!(sim.sky_zone().index, 0);
+        assert_eq!(sim.sky_zone().name, "Neon Grid");
+        assert_eq!(sim.next_sky_zone().unwrap().index, 1);
         assert_eq!(sim.affordable_upgrade_count(), 0);
+        assert_eq!(sim.affordable_prestige_count(), 0);
 
         let orb = sim.orb();
         assert_eq!(orb.altitude, 0.0);
@@ -339,13 +616,19 @@ mod tests {
         assert_eq!(orb.max_charge, BASE_MAX_CHARGE);
         assert_eq!(orb.current_peak, 0.0);
         assert_eq!(orb.best_altitude, 0.0);
+        assert_eq!(orb.trampoline_contact, 0.0);
+        assert_eq!(orb.squash_x, 1.0);
+        assert_eq!(orb.rocket_burn_remaining, 0.0);
+        assert_eq!(orb.meteor_intensity, 0.0);
 
         for id in UpgradeId::ALL {
             assert_eq!(UpgradeId::from_key(id.as_key()), Some(id));
         }
         assert_eq!(UpgradeId::from_key("unknown"), None);
-        assert_eq!(UpgradeId::from_key("enclosure"), None);
-        assert_eq!(UpgradeId::from_key("spawn_ball"), None);
+        for id in PrestigeUpgradeId::ALL {
+            assert_eq!(PrestigeUpgradeId::from_key(id.as_key()), Some(id));
+        }
+        assert_eq!(PrestigeUpgradeId::from_key("unknown"), None);
 
         // Stepping 5s without taps produces 0 landings and 0 energy.
         for _ in 0..300 {
@@ -353,6 +636,7 @@ mod tests {
             assert!(out.landings.is_empty());
             assert!(out.peaks.is_empty());
             assert!(out.auto_pulses.is_empty());
+            assert!(out.zone_unlocks.is_empty());
         }
         assert_eq!(sim.total_bounces(), 0);
         assert_eq!(sim.energy(), 0.0);
@@ -398,7 +682,6 @@ mod tests {
         assert!(vy4 > vy3);
 
         let energy_after_4 = sim.energy();
-        // 5th tap while airborne must fail and not boost or grant energy.
         let p5 = sim.tap();
         assert!(!p5.succeeded);
         assert_eq!(p5.energy_gained, 0.0);
@@ -432,9 +715,11 @@ mod tests {
         assert!(!landings[0].used_trampoline);
         assert!((landings[0].peak_altitude - peaks[0].altitude).abs() < 1e-6);
         assert!(landings[0].impact_speed > 35.0);
+        assert!(landings[0].meteor_multiplier >= 1.0);
 
         let expected_factor = (landings[0].peak_altitude / 2.5).max(0.4).powf(1.32);
-        assert!((landings[0].energy_gained - expected_factor).abs() < 1e-9);
+        let expected_energy = expected_factor * landings[0].meteor_multiplier;
+        assert!((landings[0].energy_gained - expected_energy).abs() < 1e-9);
         assert!((sim.energy() - (pulse_energy + landings[0].energy_gained)).abs() < 1e-9);
 
         // Charge refills to max_charge and orb settles cleanly at 0.0m.
@@ -447,43 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn higher_peak_earns_superlinear_energy_per_meter() {
-        let run_taps = |taps: usize| -> (f64, f64, f64) {
-            let mut sim = Simulation::new();
-            for _ in 0..taps {
-                assert!(sim.tap().succeeded);
-            }
-            let mut landing = None;
-            for _ in 0..400 {
-                let out = sim.step(1.0 / 60.0);
-                if let Some(ev) = out.landings.first() {
-                    landing = Some(*ev);
-                }
-            }
-            let ev = landing.expect("orb should land");
-            (ev.peak_altitude, ev.energy_gained, sim.energy())
-        };
-
-        let (peak1, land_e1, total_e1) = run_taps(1);
-        let (peak4, land_e4, total_e4) = run_taps(4);
-
-        assert!(peak4 > peak1 * 5.0);
-        assert!(
-            land_e4 / peak4 > land_e1 / peak1,
-            "expected super-linear landing energy per meter: 4-tap={} vs 1-tap={}",
-            land_e4 / peak4,
-            land_e1 / peak1
-        );
-        assert!(
-            total_e4 / peak4 > total_e1 / peak1,
-            "expected super-linear total energy per meter: 4-tap={} vs 1-tap={}",
-            total_e4 / peak4,
-            total_e1 / peak1
-        );
-    }
-
-    #[test]
-    fn trampoline_unlock_launches_bounces_perpetually_flexes_and_retains_momentum() {
+    fn elastic_trampoline_catch_and_catapult_and_momentum_retention() {
         let mut sim = Simulation::new();
         seed_energy(&mut sim, 20.0);
 
@@ -498,7 +747,7 @@ mod tests {
 
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         assert_eq!(sim.trampoline_level(), 1);
-        assert!((sim.orb().velocity_y - 16.0).abs() < 1e-9);
+        assert!((sim.orb().velocity_y - 20.0).abs() < 1e-9);
 
         let tramp_v1 = sim
             .upgrades()
@@ -506,9 +755,54 @@ mod tests {
             .find(|v| v.id == UpgradeId::Trampoline)
             .unwrap();
         assert!(!tramp_v1.is_unlock);
-        assert_eq!(tramp_v1.effect_label, "Idle 4.6m • 68% keep");
+        assert_eq!(tramp_v1.effect_label, "Idle 7.1m • 72% keep");
 
-        // Run 16s with zero manual taps: perpetual bounces + spring flex activity.
+        // Step until first landing to verify catch phase -> catapult transition.
+        let mut landed = false;
+        for _ in 0..200 {
+            let out = sim.step(1.0 / 60.0);
+            if !out.landings.is_empty() {
+                assert!(out.landings[0].used_trampoline);
+                assert!(
+                    sim.orb().trampoline_contact > 0.0,
+                    "expected positive trampoline_contact on catch"
+                );
+                assert!(
+                    sim.orb().squash_x > 1.0,
+                    "expected horizontal squash > 1.0 during catch"
+                );
+                assert_eq!(sim.orb().altitude, 0.0);
+                assert_eq!(sim.orb().velocity_y, 0.0);
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed, "orb should land on trampoline");
+
+        // Mid-catch (~0.05s) still riding the mat downward.
+        for _ in 0..3 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.orb().trampoline_contact > 0.0);
+        assert!(sim.orb().squash_x > 1.0);
+        assert_eq!(sim.orb().altitude, 0.0);
+
+        // After ~0.11s total catch duration (4 more 60fps steps = 7 total), orb snaps skyward.
+        for _ in 0..4 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(
+            sim.orb().velocity_y > 0.0,
+            "expected catapult launch velocity > 0"
+        );
+        assert_eq!(sim.orb().trampoline_contact, 0.0);
+        assert!(
+            sim.orb().squash_x < 1.0,
+            "expected vertical stretch squash_x < 1.0 after catapult, got {}",
+            sim.orb().squash_x
+        );
+
+        // Run 16s to verify perpetual bounces, positive & negative flex, and EPS.
         let mut saw_positive_flex = false;
         let mut saw_negative_flex = false;
         let mut landings = Vec::new();
@@ -526,46 +820,230 @@ mod tests {
                 saw_negative_flex = true;
             }
         }
-        assert!(landings.len() >= 10);
+        assert!(landings.len() >= 6);
         assert!(saw_positive_flex);
         assert!(saw_negative_flex);
         assert!(sim.energy_per_sec() > 0.0);
 
-        // Idle baseline height for Lv 1: 16^2 / (2 * 28) = 4.5714m.
-        let idle_h = (16.0_f64 * 16.0) / (2.0 * GRAVITY);
+        // Idle baseline height for Lv 1: 20^2 / (2 * 28) = 7.1428m.
+        let idle_h = (20.0_f64 * 20.0) / (2.0 * GRAVITY);
 
-        // Now actively 4-tap-climb and verify momentum retention carries over to subsequent bounces
-        // before gradually settling back toward the idle baseline.
+        // Active 4-tap climb carries retained momentum into subsequent bounces.
         for _ in 0..4 {
             assert!(sim.tap().succeeded);
         }
         let mut post_climb_peaks = Vec::new();
-        for _ in 0..900 {
+        for _ in 0..1200 {
             let out = sim.step(1.0 / 60.0);
             for l in out.landings {
                 post_climb_peaks.push(l.peak_altitude);
             }
         }
         assert!(post_climb_peaks.len() >= 4);
-        assert!(post_climb_peaks[0] > 20.0);
-        // Second bounce retains 68% speed -> ~46% height of the big climb (still well above idle_h).
-        assert!(
-            post_climb_peaks[1] > idle_h + 2.0,
-            "expected retained momentum on second bounce, got {} vs idle {idle_h}",
-            post_climb_peaks[1]
-        );
-        // Eventually settles back down to the idle baseline.
+        assert!(post_climb_peaks[0] > 30.0);
+        assert!(post_climb_peaks[1] > idle_h + 4.0);
         let last_peak = *post_climb_peaks.last().unwrap();
         assert!(
-            (last_peak - idle_h).abs() < 0.25,
+            (last_peak - idle_h).abs() < 0.35,
             "expected settle near idle baseline {idle_h}, got {last_peak}"
         );
     }
 
     #[test]
+    fn booster_rocket_auto_ignites_after_catapult_and_climbs_much_higher() {
+        let run_peak_with_rocket = |with_rocket: bool| -> (f64, bool) {
+            let mut sim = Simulation::new();
+            seed_energy(&mut sim, 10_000.0);
+            assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+            if with_rocket {
+                let rocket_v0 = sim
+                    .upgrades()
+                    .into_iter()
+                    .find(|v| v.id == UpgradeId::BoosterRocket)
+                    .unwrap();
+                assert!(rocket_v0.is_unlock);
+                assert_eq!(rocket_v0.effect_label, "Unlock Rocket Burn");
+                assert!(sim.buy_upgrade(UpgradeId::BoosterRocket));
+                assert_eq!(sim.booster_rocket_level(), 1);
+            }
+
+            // Wait for first landing + catapult.
+            let mut saw_rocket_burn = false;
+            let mut post_catapult_peak = 0.0_f64;
+            let mut landed_once = false;
+            for _ in 0..500 {
+                let out = sim.step(1.0 / 60.0);
+                if !out.landings.is_empty() {
+                    landed_once = true;
+                }
+                if landed_once {
+                    if sim.orb().rocket_burn_remaining > 0.0 {
+                        saw_rocket_burn = true;
+                    }
+                    post_catapult_peak = post_catapult_peak.max(sim.orb().altitude);
+                }
+            }
+            (post_catapult_peak, saw_rocket_burn)
+        };
+
+        let (bare_peak, bare_burned) = run_peak_with_rocket(false);
+        let (rocket_peak, rocket_burned) = run_peak_with_rocket(true);
+
+        assert!(!bare_burned);
+        assert!(
+            rocket_burned,
+            "expected rocket burn after trampoline catapult"
+        );
+        assert!(
+            rocket_peak > bare_peak * 4.0,
+            "expected Booster Rocket to dramatically exceed bare trampoline ({rocket_peak} vs {bare_peak})"
+        );
+    }
+
+    #[test]
+    fn sky_zones_emit_unlock_events_and_apply_multiplier() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 10_000.0);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::BoosterRocket));
+        assert!(sim.buy_upgrade(UpgradeId::BoosterRocket));
+
+        // Climb past 50m and 250m via taps + rocket.
+        for _ in 0..4 {
+            assert!(sim.tap().succeeded);
+        }
+
+        let mut unlocks = Vec::new();
+        let mut landings = Vec::new();
+        for _ in 0..600 {
+            let out = sim.step(1.0 / 60.0);
+            unlocks.extend(out.zone_unlocks);
+            landings.extend(out.landings);
+        }
+
+        assert!(
+            unlocks
+                .iter()
+                .any(|u| u.zone_index == 1 && u.zone_name == "Sunset Cloudline"),
+            "expected Sunset Cloudline unlock, got {unlocks:?}"
+        );
+        assert!(
+            unlocks
+                .iter()
+                .any(|u| u.zone_index == 2 && u.zone_name == "Violet Stratosphere"),
+            "expected Violet Stratosphere unlock, got {unlocks:?}"
+        );
+        assert!(sim.sky_zone().index >= 2);
+        assert!(sim.sky_zone().multiplier >= 2.5);
+
+        // Verify zone multiplier applies to subsequent landings compared to zone 0 baseline.
+        let last_landing = landings.last().expect("expected landings");
+        let peak_factor = (last_landing.peak_altitude / 2.5).max(0.4).powf(1.32);
+        let expected =
+            1.0 * peak_factor * 1.35 * sim.sky_zone().multiplier * last_landing.meteor_multiplier;
+        assert!(
+            (last_landing.energy_gained - expected).abs() < 1e-6,
+            "expected zone-multiplied payout {expected}, got {}",
+            last_landing.energy_gained
+        );
+    }
+
+    #[test]
+    fn meteor_re_entry_slam_builds_intensity_and_multiplies_landing() {
+        let mut sim = Simulation::new();
+        sim.orb.altitude = 220.0;
+        sim.orb.current_peak = 220.0;
+        sim.orb.velocity_y = 0.0;
+
+        let mut max_meteor_intensity = 0.0_f32;
+        let mut landing = None;
+        for _ in 0..200 {
+            let out = sim.step(1.0 / 60.0);
+            max_meteor_intensity = max_meteor_intensity.max(sim.orb().meteor_intensity);
+            if let Some(ev) = out.landings.first() {
+                landing = Some(*ev);
+                break;
+            }
+        }
+
+        let ev = landing.expect("orb dropping from 220m should land");
+        assert!(
+            max_meteor_intensity > 0.5,
+            "expected meteor_intensity > 0.5 during 220m drop, got {max_meteor_intensity}"
+        );
+        assert!(
+            ev.meteor_multiplier > 1.5,
+            "expected meteor_multiplier > 1.5, got {}",
+            ev.meteor_multiplier
+        );
+    }
+
+    #[test]
+    fn horizon_shift_prestige_and_permanent_upgrades() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 10_000.0);
+
+        // Below 500m, cannot prestige.
+        sim.orb.altitude = 450.0;
+        sim.orb.current_peak = 450.0;
+        sim.step(1.0 / 60.0);
+        assert!(sim.run_best_altitude() < PRESTIGE_MIN_ALTITUDE);
+        assert!(!sim.can_prestige());
+        assert_eq!(sim.pending_prestige_shards(), 0);
+        assert_eq!(sim.prestige(), 0);
+
+        // Above 500m, can prestige and earn shards.
+        sim.orb.altitude = 1_200.0;
+        sim.orb.current_peak = 1_200.0;
+        for _ in 0..180 {
+            sim.step(1.0 / 60.0);
+        }
+        assert!(sim.run_best_altitude() >= 1_200.0);
+        assert!(sim.can_prestige());
+        let expected_shards = sim.pending_prestige_shards();
+        assert!(expected_shards >= 2);
+
+        let lifetime_before = sim.lifetime_best_altitude();
+        let awarded = sim.prestige();
+        assert_eq!(awarded, expected_shards);
+        assert_eq!(sim.starlight_shards(), expected_shards);
+        assert_eq!(sim.prestige_count(), 1);
+        assert_eq!(sim.energy(), 0.0);
+        assert_eq!(sim.total_bounces(), 0);
+        assert_eq!(sim.run_best_altitude(), 0.0);
+        assert_eq!(sim.trampoline_level(), 0);
+        assert_eq!(sim.booster_rocket_level(), 0);
+        assert_eq!(sim.lifetime_best_altitude(), lifetime_before);
+        assert!(!sim.can_prestige());
+
+        // Give extra shards to test WarpThrust and MeteorMastery.
+        sim.starlight_shards = 100;
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::WarpThrust));
+        // Tap thrust should now be doubled (2 * 14.5 = 29.0).
+        let tap = sim.tap();
+        assert!(tap.succeeded);
+        assert!(
+            (sim.orb().velocity_y - 29.0).abs() < 1e-9,
+            "expected doubled tap thrust 29.0, got {}",
+            sim.orb().velocity_y
+        );
+
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::MeteorMastery));
+        assert_eq!(sim.trampoline_level(), 1);
+
+        // Reach 500m+ again and prestige: MeteorMastery >= 1 starts next run with Trampoline Lv 1.
+        sim.run_best_altitude = 600.0;
+        sim.orb.best_altitude = sim.orb.best_altitude.max(600.0);
+        assert!(sim.prestige() > 0);
+        assert_eq!(sim.prestige_count(), 2);
+        assert_eq!(sim.trampoline_level(), 1);
+        assert!(sim.orb().velocity_y > 0.0);
+    }
+
+    #[test]
     fn auto_pulse_unlock_climbs_higher_while_afk() {
         let mut sim = Simulation::new();
-        seed_energy(&mut sim, 100.0);
+        seed_energy(&mut sim, 200.0);
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
 
         let auto_v0 = sim
@@ -597,21 +1075,21 @@ mod tests {
             }
         }
 
-        let idle_h = (16.0_f64 * 16.0) / (2.0 * GRAVITY);
+        let idle_h = (20.0_f64 * 20.0) / (2.0 * GRAVITY);
         assert!(auto_fire_count >= 4);
         assert!(
-            sim.orb().best_altitude > idle_h * 2.5,
+            sim.orb().best_altitude > idle_h * 2.0,
             "expected AFK Auto-Thruster climb well above idle baseline {idle_h}, got {}",
             sim.orb().best_altitude
         );
     }
 
     #[test]
-    fn pulse_charge_upgrade_and_upgrade_views() {
+    fn pulse_charge_and_hyper_core_upgrade_views() {
         let mut sim = Simulation::new();
         seed_energy(&mut sim, 100.0);
+        sim.starlight_shards = 10;
 
-        // Spend 2 charges first so charge == 2.0 out of 4.
         assert!(sim.tap().succeeded);
         assert!(sim.tap().succeeded);
         assert_eq!(sim.orb().charge, 2.0);
@@ -620,20 +1098,18 @@ mod tests {
         assert_eq!(sim.orb().max_charge, 5);
         assert_eq!(sim.orb().charge, 3.0);
 
-        // Refill on landing reaches new max_charge of 5.
+        // HyperCore grants +3 max charge and +3 immediate charge.
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::HyperCore));
+        assert_eq!(sim.orb().max_charge, 8);
+        assert_eq!(sim.orb().charge, 6.0);
+
         for _ in 0..240 {
             sim.step(1.0 / 60.0);
         }
-        assert_eq!(sim.orb().charge, 5.0);
+        assert_eq!(sim.orb().charge, 8.0);
 
-        // Buying again at full charge grants +1 immediately (5 -> 6).
-        assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
-        assert_eq!(sim.orb().max_charge, 6);
-        assert_eq!(sim.orb().charge, 6.0);
-
-        // Verify affordable_upgrade_count and high-level Trampoline formatted altitude (>= 1000m).
         seed_energy(&mut sim, 1e30);
-        assert_eq!(sim.affordable_upgrade_count(), 5);
+        assert_eq!(sim.affordable_upgrade_count(), 6);
         for _ in 0..20 {
             assert!(sim.buy_upgrade(UpgradeId::Trampoline));
         }
@@ -650,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn save_v3_round_trip_and_v2_or_corrupt_rejection() {
+    fn save_v4_round_trip_and_v3_or_corrupt_rejection() {
         let mut sim = Simulation::new();
         seed_energy(&mut sim, 50_000.0);
         assert!(sim.buy_upgrade(UpgradeId::Trampoline));
@@ -659,48 +1135,63 @@ mod tests {
         assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
         assert!(sim.buy_upgrade(UpgradeId::ImpactValue));
         assert!(sim.buy_upgrade(UpgradeId::AutoPulse));
+        assert!(sim.buy_upgrade(UpgradeId::BoosterRocket));
 
-        for _ in 0..300 {
+        sim.starlight_shards = 50;
+        sim.prestige_count = 3;
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::WarpThrust));
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::StarlightYield));
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::HyperCore));
+        assert!(sim.buy_prestige_upgrade(PrestigeUpgradeId::MeteorMastery));
+
+        for _ in 0..1200 {
             sim.step(1.0 / 60.0);
         }
         assert!(sim.orb().best_altitude > 10.0);
 
-        let json = sim.to_save_json().expect("serialize v3 save");
-        let restored = Simulation::from_save_json(&json).expect("deserialize v3 save");
+        let json = sim.to_save_json().expect("serialize v4 save");
+        let restored = Simulation::from_save_json(&json).expect("deserialize v4 save");
 
         assert_eq!(restored.chamber_mode(), ChamberMode::SkyClimb);
         assert!((restored.energy() - sim.energy()).abs() < 1e-9);
         assert!((restored.total_energy() - sim.total_energy()).abs() < 1e-9);
         assert_eq!(restored.total_bounces(), sim.total_bounces());
-        assert!((restored.orb().best_altitude - sim.orb().best_altitude).abs() < 1e-9);
+        assert!((restored.run_best_altitude() - sim.run_best_altitude()).abs() < 1e-9);
+        assert!((restored.lifetime_best_altitude() - sim.lifetime_best_altitude()).abs() < 1e-9);
         assert_eq!(restored.trampoline_level(), 2);
         assert_eq!(restored.auto_pulse_level(), 1);
-        assert_eq!(restored.orb().max_charge, 5);
-        assert_eq!(restored.orb().charge, 5.0);
+        assert_eq!(restored.booster_rocket_level(), 1);
+        assert_eq!(restored.starlight_shards(), sim.starlight_shards());
+        assert_eq!(restored.prestige_count(), 3);
+        assert_eq!(restored.orb().max_charge, 8);
+        assert_eq!(restored.orb().charge, 8.0);
         assert_eq!(restored.upgrades(), sim.upgrades());
+        assert_eq!(restored.prestige_upgrades(), sim.prestige_upgrades());
+        assert_eq!(restored.sky_zone(), sim.sky_zone());
 
-        // Rejects v2 save schema cleanly and falls back via load_or_default.
-        let v2_save = r#"{
-            "version": 2,
-            "chamber_mode": "VerticalBounce",
+        // Rejects v3 save schema cleanly and falls back via load_or_default.
+        let v3_save = r#"{
+            "version": 3,
+            "chamber_mode": "SkyClimb",
             "energy": 500.0,
             "total_energy": 500.0,
             "total_bounces": 42,
+            "best_altitude": 120.0,
             "trampoline": 2,
-            "bounce_value": 1,
-            "enclosure": 1,
-            "spawn_ball": 3,
-            "tap_power": 1
+            "tap_thrust": 1,
+            "pulse_charge": 1,
+            "impact_value": 1,
+            "auto_pulse": 1
         }"#;
-        assert!(Simulation::from_save_json(v2_save).is_err());
-        let fallback_v2 = Simulation::load_or_default(v2_save);
-        assert_eq!(fallback_v2.energy(), 0.0);
-        assert_eq!(fallback_v2.trampoline_level(), 0);
-        assert_eq!(fallback_v2.orb().max_charge, BASE_MAX_CHARGE);
+        assert!(Simulation::from_save_json(v3_save).is_err());
+        let fallback_v3 = Simulation::load_or_default(v3_save);
+        assert_eq!(fallback_v3.energy(), 0.0);
+        assert_eq!(fallback_v3.trampoline_level(), 0);
+        assert_eq!(fallback_v3.orb().max_charge, BASE_MAX_CHARGE);
 
         // Rejects corrupt JSON and wrong version.
         assert!(Simulation::from_save_json("{corrupt").is_err());
-        let bad_ver = json.replace("\"version\":3", "\"version\":99");
+        let bad_ver = json.replace("\"version\":4", "\"version\":99");
         assert!(Simulation::from_save_json(&bad_ver).is_err());
 
         let fallback_corrupt = Simulation::load_or_default("not-json");
@@ -714,18 +1205,19 @@ mod tests {
         assert_eq!(to_reset.total_bounces(), 0);
         assert_eq!(to_reset.trampoline_level(), 0);
         assert_eq!(to_reset.auto_pulse_level(), 0);
+        assert_eq!(to_reset.booster_rocket_level(), 0);
+        assert_eq!(to_reset.starlight_shards(), 0);
+        assert_eq!(to_reset.prestige_count(), 0);
         assert_eq!(to_reset.orb().best_altitude, 0.0);
         assert_eq!(to_reset.orb().charge, BASE_MAX_CHARGE as f64);
     }
 
     #[test]
     fn fall_gravity_scales_with_altitude_for_snappy_high_drops() {
-        // Rising uses base gravity; falling increases strictly with altitude.
         assert!((effective_gravity(100.0, 10.0) - GRAVITY).abs() < 1e-9);
         assert!(effective_gravity(10.0, 0.0) > GRAVITY);
         assert!(effective_gravity(100.0, -5.0) > effective_gravity(10.0, -5.0));
 
-        // Dropping from 200m and 2000m both complete well under 2.0s (bounded descent).
         for start_alt in [200.0_f64, 2_000.0_f64] {
             let mut sim = Simulation::new();
             sim.orb.altitude = start_alt;

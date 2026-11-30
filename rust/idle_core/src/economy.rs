@@ -1,4 +1,4 @@
-//! Sky-climb upgrade definitions, scaling formulas, and rolling EPS tracking.
+//! Sky-climb upgrade definitions, sky zones, prestige upgrades, and rolling EPS tracking.
 
 use std::collections::VecDeque;
 
@@ -7,12 +7,100 @@ use serde::{Deserialize, Serialize};
 use crate::format::{format_altitude, format_number};
 use crate::physics::GRAVITY;
 
-/// Initial per-bounce Charge capacity before `PulseCharge` upgrades.
+/// Initial per-bounce Charge capacity before `PulseCharge` and `HyperCore` upgrades.
 pub const BASE_MAX_CHARGE: u32 = 4;
+
+/// Minimum current-run peak altitude (meters) required to perform a Horizon Shift prestige.
+pub const PRESTIGE_MIN_ALTITUDE: f64 = 500.0;
 
 const EPS_WINDOW_SECS: f64 = 5.0;
 
-/// Identifiers for all SkyClimb upgrades.
+/// Altitude milestone band granting a permanent energy multiplier when unlocked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyZone {
+    pub index: usize,
+    pub min_altitude: f64,
+    pub name: &'static str,
+    pub multiplier: f64,
+}
+
+/// Ordered progression of sky altitude zones.
+pub const SKY_ZONES: [SkyZone; 9] = [
+    SkyZone {
+        index: 0,
+        min_altitude: 0.0,
+        name: "Neon Grid",
+        multiplier: 1.0,
+    },
+    SkyZone {
+        index: 1,
+        min_altitude: 50.0,
+        name: "Sunset Cloudline",
+        multiplier: 1.5,
+    },
+    SkyZone {
+        index: 2,
+        min_altitude: 250.0,
+        name: "Violet Stratosphere",
+        multiplier: 2.5,
+    },
+    SkyZone {
+        index: 3,
+        min_altitude: 1_000.0,
+        name: "Low Synth Orbit",
+        multiplier: 5.0,
+    },
+    SkyZone {
+        index: 4,
+        min_altitude: 10_000.0,
+        name: "Lunar Horizon",
+        multiplier: 12.0,
+    },
+    SkyZone {
+        index: 5,
+        min_altitude: 100_000.0,
+        name: "Deep Nebula",
+        multiplier: 30.0,
+    },
+    SkyZone {
+        index: 6,
+        min_altitude: 1_000_000.0,
+        name: "Solar Drift",
+        multiplier: 80.0,
+    },
+    SkyZone {
+        index: 7,
+        min_altitude: 100_000_000.0,
+        name: "Astral Warp",
+        multiplier: 250.0,
+    },
+    SkyZone {
+        index: 8,
+        min_altitude: 10_000_000_000.0,
+        name: "Infinite Vapor",
+        multiplier: 1_000.0,
+    },
+];
+
+/// Returns the highest `SkyZone` whose `min_altitude` has been reached by `best_altitude`.
+pub fn sky_zone_for_altitude(best_altitude: f64) -> SkyZone {
+    if !best_altitude.is_finite() || best_altitude < 0.0 {
+        return SKY_ZONES[0];
+    }
+    SKY_ZONES
+        .iter()
+        .rev()
+        .find(|zone| best_altitude >= zone.min_altitude)
+        .copied()
+        .unwrap_or(SKY_ZONES[0])
+}
+
+/// Returns the next `SkyZone` above `zone_index`, if one exists.
+pub fn next_sky_zone(zone_index: usize) -> Option<SkyZone> {
+    SKY_ZONES.get(zone_index.saturating_add(1)).copied()
+}
+
+/// Identifiers for all SkyClimb run upgrades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UpgradeId {
     Trampoline,
@@ -20,16 +108,18 @@ pub enum UpgradeId {
     PulseCharge,
     ImpactValue,
     AutoPulse,
+    BoosterRocket,
 }
 
 impl UpgradeId {
-    /// Ordered list of all SkyClimb upgrades.
-    pub const ALL: [UpgradeId; 5] = [
+    /// Ordered list of all SkyClimb run upgrades.
+    pub const ALL: [UpgradeId; 6] = [
         UpgradeId::Trampoline,
         UpgradeId::TapThrust,
         UpgradeId::PulseCharge,
         UpgradeId::ImpactValue,
         UpgradeId::AutoPulse,
+        UpgradeId::BoosterRocket,
     ];
 
     /// Stable string key used for UI bindings and save keys.
@@ -40,10 +130,11 @@ impl UpgradeId {
             UpgradeId::PulseCharge => "pulse_charge",
             UpgradeId::ImpactValue => "impact_value",
             UpgradeId::AutoPulse => "auto_pulse",
+            UpgradeId::BoosterRocket => "booster_rocket",
         }
     }
 
-    /// Looks up an upgrade by its stable string key.
+    /// Looks up a run upgrade by its stable string key.
     pub fn from_key(key: &str) -> Option<UpgradeId> {
         match key {
             "trampoline" => Some(UpgradeId::Trampoline),
@@ -51,6 +142,7 @@ impl UpgradeId {
             "pulse_charge" => Some(UpgradeId::PulseCharge),
             "impact_value" => Some(UpgradeId::ImpactValue),
             "auto_pulse" => Some(UpgradeId::AutoPulse),
+            "booster_rocket" => Some(UpgradeId::BoosterRocket),
             _ => None,
         }
     }
@@ -63,6 +155,7 @@ impl UpgradeId {
             UpgradeId::PulseCharge => "Charge Cells",
             UpgradeId::ImpactValue => "Impact Value",
             UpgradeId::AutoPulse => "Auto-Thruster",
+            UpgradeId::BoosterRocket => "Booster Rocket",
         }
     }
 
@@ -92,6 +185,13 @@ impl UpgradeId {
                     "Fires mid-air Charge pulses faster while climbing automatically."
                 }
             }
+            UpgradeId::BoosterRocket => {
+                if level == 0 {
+                    "Attach automatic plasma thrusters that burn upward off every launch."
+                } else {
+                    "Increases automatic rocket thrust and plasma burn duration."
+                }
+            }
         }
     }
 
@@ -106,7 +206,7 @@ impl UpgradeId {
     }
 }
 
-/// Read-only UI snapshot of a single upgrade.
+/// Read-only UI snapshot of a single run upgrade.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpgradeView {
     pub id: UpgradeId,
@@ -123,7 +223,7 @@ pub struct UpgradeView {
     pub is_unlock: bool,
 }
 
-/// Owned upgrade levels and derived scaling helpers.
+/// Owned run upgrade levels and derived scaling helpers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UpgradeState {
     pub trampoline: u32,
@@ -131,6 +231,7 @@ pub(crate) struct UpgradeState {
     pub pulse_charge: u32,
     pub impact_value: u32,
     pub auto_pulse: u32,
+    pub booster_rocket: u32,
 }
 
 impl UpgradeState {
@@ -141,6 +242,7 @@ impl UpgradeState {
             UpgradeId::PulseCharge => self.pulse_charge,
             UpgradeId::ImpactValue => self.impact_value,
             UpgradeId::AutoPulse => self.auto_pulse,
+            UpgradeId::BoosterRocket => self.booster_rocket,
         }
     }
 
@@ -151,6 +253,7 @@ impl UpgradeState {
             UpgradeId::PulseCharge => self.pulse_charge = self.pulse_charge.saturating_add(1),
             UpgradeId::ImpactValue => self.impact_value = self.impact_value.saturating_add(1),
             UpgradeId::AutoPulse => self.auto_pulse = self.auto_pulse.saturating_add(1),
+            UpgradeId::BoosterRocket => self.booster_rocket = self.booster_rocket.saturating_add(1),
         }
     }
 
@@ -161,7 +264,7 @@ impl UpgradeState {
     pub fn is_unlock(self, id: UpgradeId) -> bool {
         let level = self.level(id);
         match id {
-            UpgradeId::Trampoline | UpgradeId::AutoPulse => level == 0,
+            UpgradeId::Trampoline | UpgradeId::AutoPulse | UpgradeId::BoosterRocket => level == 0,
             UpgradeId::TapThrust | UpgradeId::PulseCharge | UpgradeId::ImpactValue => false,
         }
     }
@@ -175,6 +278,7 @@ impl UpgradeState {
             UpgradeId::PulseCharge => 15.0 * 1.68_f64.powi(exp),
             UpgradeId::ImpactValue => 18.0 * 1.58_f64.powi(exp),
             UpgradeId::AutoPulse => 55.0 * 1.95_f64.powi(exp),
+            UpgradeId::BoosterRocket => 120.0 * 2.15_f64.powi(exp),
         }
     }
 
@@ -186,54 +290,75 @@ impl UpgradeState {
         energy.is_finite() && cost.is_finite() && energy >= cost
     }
 
-    pub fn trampoline_base_launch_speed(self) -> f64 {
+    pub fn trampoline_base_launch_speed(self, warp_mult: f64) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
         let exp = (self.trampoline - 1).min(i32::MAX as u32) as i32;
-        16.0 * 1.18_f64.powi(exp)
+        20.0 * 1.24_f64.powi(exp) * warp_mult
     }
 
     pub fn trampoline_retention(self) -> f64 {
         if self.trampoline == 0 {
             return 0.0;
         }
-        (0.68 + 0.03 * (self.trampoline - 1) as f64).min(0.94)
+        (0.72 + 0.03 * (self.trampoline - 1) as f64).min(0.94)
     }
 
     pub fn trampoline_multiplier(self) -> f64 {
-        1.0 + 0.30 * (self.trampoline as f64)
+        1.0 + 0.35 * (self.trampoline as f64)
     }
 
-    pub fn tap_launch_speed(self) -> f64 {
+    pub fn tap_launch_speed(self, warp_mult: f64) -> f64 {
         let exp = self.tap_thrust.min(i32::MAX as u32) as i32;
-        14.5 * 1.16_f64.powi(exp)
+        14.5 * 1.18_f64.powi(exp) * warp_mult
     }
 
-    pub fn max_charge(self) -> u32 {
-        BASE_MAX_CHARGE.saturating_add(self.pulse_charge)
+    pub fn max_charge(self, hyper_core_lv: u32) -> u32 {
+        BASE_MAX_CHARGE
+            .saturating_add(self.pulse_charge)
+            .saturating_add(3_u32.saturating_mul(hyper_core_lv))
     }
 
     pub fn impact_base_value(self) -> f64 {
         let exp = self.impact_value.min(i32::MAX as u32) as i32;
-        (1.0 + self.impact_value as f64) * 1.28_f64.powi(exp)
+        (1.0 + self.impact_value as f64) * 1.30_f64.powi(exp)
     }
 
-    pub fn auto_pulse_interval(self) -> f64 {
+    pub fn auto_pulse_interval(self, hyper_core_lv: u32) -> f64 {
         if self.auto_pulse == 0 {
             return 0.0;
         }
         let exp = (self.auto_pulse - 1).min(i32::MAX as u32) as i32;
-        (0.62 / 1.18_f64.powi(exp)).max(0.08)
+        let hc_exp = hyper_core_lv.min(i32::MAX as u32) as i32;
+        (0.62 / (1.18_f64.powi(exp) * 1.25_f64.powi(hc_exp))).max(0.06)
     }
 
-    pub fn view(self, id: UpgradeId, energy: f64) -> UpgradeView {
+    pub fn rocket_burn_duration(self) -> f64 {
+        if self.booster_rocket == 0 {
+            return 0.0;
+        }
+        (1.10 + 0.18 * (self.booster_rocket - 1) as f64).min(3.5)
+    }
+
+    pub fn rocket_accel(self, warp_mult: f64) -> f64 {
+        if self.booster_rocket == 0 {
+            return 0.0;
+        }
+        let exp = (self.booster_rocket - 1).min(i32::MAX as u32) as i32;
+        42.0 * 1.42_f64.powi(exp) * warp_mult
+    }
+
+    pub fn view(self, id: UpgradeId, energy: f64, prestige: PrestigeUpgradeState) -> UpgradeView {
         let level = self.level(id);
         let max_level = id.max_level();
         let is_maxed = self.is_maxed(id);
         let cost = self.cost(id);
         let can_afford = self.can_afford(id, energy);
         let is_unlock = self.is_unlock(id);
+        let warp_mult = prestige.warp_thrust_mult();
+        let hyper_core_lv = prestige.hyper_core;
+
         let cost_formatted = if is_maxed {
             "MAX".to_string()
         } else {
@@ -245,19 +370,19 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock Auto-Bounce".to_string()
                 } else {
-                    let idle_v = self.trampoline_base_launch_speed();
+                    let idle_v = self.trampoline_base_launch_speed(warp_mult);
                     let idle_h = (idle_v * idle_v) / (2.0 * GRAVITY);
                     let ret_pct = (self.trampoline_retention() * 100.0).round() as u32;
                     format!("Idle {} • {ret_pct}% keep", format_altitude(idle_h))
                 }
             }
             UpgradeId::TapThrust => {
-                let v = self.tap_launch_speed();
+                let v = self.tap_launch_speed(warp_mult);
                 let single_boost_height = (v * v) / (2.0 * GRAVITY);
                 format!("+{} / pulse", format_altitude(single_boost_height))
             }
             UpgradeId::PulseCharge => {
-                format!("{} boosts / bounce", self.max_charge())
+                format!("{} boosts / bounce", self.max_charge(hyper_core_lv))
             }
             UpgradeId::ImpactValue => {
                 format!("{}x impact", format_number(self.impact_base_value()))
@@ -266,8 +391,17 @@ impl UpgradeState {
                 if level == 0 {
                     "Unlock AFK Climb".to_string()
                 } else {
-                    let rate = 1.0 / self.auto_pulse_interval();
+                    let rate = 1.0 / self.auto_pulse_interval(hyper_core_lv);
                     format!("{rate:.1} pulses/sec")
+                }
+            }
+            UpgradeId::BoosterRocket => {
+                if level == 0 {
+                    "Unlock Rocket Burn".to_string()
+                } else {
+                    let accel = self.rocket_accel(warp_mult);
+                    let dur = self.rocket_burn_duration();
+                    format!("{} m/s² • {dur:.1}s", format_number(accel))
                 }
             }
         };
@@ -286,6 +420,214 @@ impl UpgradeState {
             is_maxed,
             is_unlock,
         }
+    }
+}
+
+/// Identifiers for all permanent Horizon Shift prestige upgrades (purchased with Starlight Shards).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrestigeUpgradeId {
+    WarpThrust,
+    StarlightYield,
+    HyperCore,
+    MeteorMastery,
+}
+
+impl PrestigeUpgradeId {
+    /// Ordered list of all permanent prestige upgrades.
+    pub const ALL: [PrestigeUpgradeId; 4] = [
+        PrestigeUpgradeId::WarpThrust,
+        PrestigeUpgradeId::StarlightYield,
+        PrestigeUpgradeId::HyperCore,
+        PrestigeUpgradeId::MeteorMastery,
+    ];
+
+    /// Stable string key used for UI bindings and save keys.
+    pub fn as_key(self) -> &'static str {
+        match self {
+            PrestigeUpgradeId::WarpThrust => "warp_thrust",
+            PrestigeUpgradeId::StarlightYield => "starlight_yield",
+            PrestigeUpgradeId::HyperCore => "hyper_core",
+            PrestigeUpgradeId::MeteorMastery => "meteor_mastery",
+        }
+    }
+
+    /// Looks up a prestige upgrade by its stable string key.
+    pub fn from_key(key: &str) -> Option<PrestigeUpgradeId> {
+        match key {
+            "warp_thrust" => Some(PrestigeUpgradeId::WarpThrust),
+            "starlight_yield" => Some(PrestigeUpgradeId::StarlightYield),
+            "hyper_core" => Some(PrestigeUpgradeId::HyperCore),
+            "meteor_mastery" => Some(PrestigeUpgradeId::MeteorMastery),
+            _ => None,
+        }
+    }
+
+    /// Display name for UI panels.
+    pub fn name(self) -> &'static str {
+        match self {
+            PrestigeUpgradeId::WarpThrust => "Warp Drive",
+            PrestigeUpgradeId::StarlightYield => "Astral Harvest",
+            PrestigeUpgradeId::HyperCore => "Hyper-Charge",
+            PrestigeUpgradeId::MeteorMastery => "Meteor Core",
+        }
+    }
+
+    /// Description for UI tooltips/cards.
+    pub fn description(self) -> &'static str {
+        match self {
+            PrestigeUpgradeId::WarpThrust => {
+                "Doubles all upward thrust (Tap, Trampoline, and Booster Rocket) per level."
+            }
+            PrestigeUpgradeId::StarlightYield => {
+                "Multiplies all Energy earned from pulses and landings by 2.5x per level."
+            }
+            PrestigeUpgradeId::HyperCore => {
+                "+3 permanent starting Charge Cells and 1.25x faster Auto-Thruster per level."
+            }
+            PrestigeUpgradeId::MeteorMastery => {
+                "Boosts Meteor Re-Entry Slam multiplier (+1.5x/lv) and starts each Horizon Shift with Trampoline Lv 1."
+            }
+        }
+    }
+}
+
+/// Read-only UI snapshot of a single permanent prestige upgrade.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrestigeUpgradeView {
+    pub id: PrestigeUpgradeId,
+    pub key: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub level: u32,
+    pub cost_shards: u64,
+    pub cost_formatted: String,
+    pub effect_label: String,
+    pub can_afford: bool,
+}
+
+/// Owned permanent prestige upgrade levels and scaling helpers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PrestigeUpgradeState {
+    pub warp_thrust: u32,
+    pub starlight_yield: u32,
+    pub hyper_core: u32,
+    pub meteor_mastery: u32,
+}
+
+impl PrestigeUpgradeState {
+    pub fn level(self, id: PrestigeUpgradeId) -> u32 {
+        match id {
+            PrestigeUpgradeId::WarpThrust => self.warp_thrust,
+            PrestigeUpgradeId::StarlightYield => self.starlight_yield,
+            PrestigeUpgradeId::HyperCore => self.hyper_core,
+            PrestigeUpgradeId::MeteorMastery => self.meteor_mastery,
+        }
+    }
+
+    pub fn increment(&mut self, id: PrestigeUpgradeId) {
+        match id {
+            PrestigeUpgradeId::WarpThrust => self.warp_thrust = self.warp_thrust.saturating_add(1),
+            PrestigeUpgradeId::StarlightYield => {
+                self.starlight_yield = self.starlight_yield.saturating_add(1)
+            }
+            PrestigeUpgradeId::HyperCore => self.hyper_core = self.hyper_core.saturating_add(1),
+            PrestigeUpgradeId::MeteorMastery => {
+                self.meteor_mastery = self.meteor_mastery.saturating_add(1)
+            }
+        }
+    }
+
+    pub fn cost_shards(self, id: PrestigeUpgradeId) -> u64 {
+        let lv = self.level(id).min(i32::MAX as u32) as i32;
+        let raw = match id {
+            PrestigeUpgradeId::WarpThrust => 2.0 * 2.2_f64.powi(lv),
+            PrestigeUpgradeId::StarlightYield => 2.0 * 2.1_f64.powi(lv),
+            PrestigeUpgradeId::HyperCore => 3.0 * 2.4_f64.powi(lv),
+            PrestigeUpgradeId::MeteorMastery => 4.0 * 2.5_f64.powi(lv),
+        };
+        if raw.is_finite() {
+            raw.round().clamp(1.0, u64::MAX as f64) as u64
+        } else {
+            u64::MAX
+        }
+    }
+
+    pub fn can_afford(self, id: PrestigeUpgradeId, shards: u64) -> bool {
+        shards >= self.cost_shards(id)
+    }
+
+    pub fn warp_thrust_mult(self) -> f64 {
+        let lv = self.warp_thrust.min(i32::MAX as u32) as i32;
+        2.0_f64.powi(lv)
+    }
+
+    pub fn starlight_yield_mult(self) -> f64 {
+        let lv = self.starlight_yield.min(i32::MAX as u32) as i32;
+        2.5_f64.powi(lv)
+    }
+
+    pub fn hyper_core_auto_speed(self) -> f64 {
+        let lv = self.hyper_core.min(i32::MAX as u32) as i32;
+        1.25_f64.powi(lv)
+    }
+
+    pub fn view(self, id: PrestigeUpgradeId, shards: u64) -> PrestigeUpgradeView {
+        let level = self.level(id);
+        let cost_shards = self.cost_shards(id);
+        let can_afford = shards >= cost_shards;
+        let cost_formatted = format_number(cost_shards as f64);
+
+        let effect_label = match id {
+            PrestigeUpgradeId::WarpThrust => {
+                let mult = self.warp_thrust_mult();
+                format!("{}x all thrust", format_multiplier(mult))
+            }
+            PrestigeUpgradeId::StarlightYield => {
+                let mult = self.starlight_yield_mult();
+                format!("{}x all energy", format_multiplier(mult))
+            }
+            PrestigeUpgradeId::HyperCore => {
+                let spd = self.hyper_core_auto_speed();
+                format!("+{} charge • {spd:.2}x auto", level.saturating_mul(3))
+            }
+            PrestigeUpgradeId::MeteorMastery => {
+                let bonus = 1.5 * level as f64;
+                if level == 0 {
+                    format!("Slam +{bonus:.1}x")
+                } else {
+                    format!("Slam +{bonus:.1}x • Start Trampoline")
+                }
+            }
+        };
+
+        PrestigeUpgradeView {
+            id,
+            key: id.as_key(),
+            name: id.name(),
+            description: id.description(),
+            level,
+            cost_shards,
+            cost_formatted,
+            effect_label,
+            can_afford,
+        }
+    }
+}
+
+fn format_multiplier(mult: f64) -> String {
+    if mult >= 1_000.0 {
+        return format_number(mult);
+    }
+    if (mult - mult.round()).abs() < 1e-6 {
+        return format!("{:.0}", mult.round());
+    }
+    if ((mult * 10.0) - (mult * 10.0).round()).abs() < 1e-6 {
+        return format!("{mult:.1}");
+    }
+    if mult < 10.0 {
+        format!("{mult:.2}")
+    } else {
+        format!("{mult:.1}")
     }
 }
 
