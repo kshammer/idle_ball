@@ -12,14 +12,16 @@ const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 64.0
-const INITIAL_VIEW_SPAN_M := 18.0
-const CAM_TARGET_FRAC := 0.56
+const INITIAL_VIEW_SPAN_M := 20.0
+const CAM_TARGET_FRAC := 0.54
 const CAM_TOP_MARGIN_FRAC := 0.84
-const CAM_BOT_MARGIN_FRAC := 0.14
+const CAM_BOT_MARGIN_FRAC := 0.18
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
 var _view_span_m: float = INITIAL_VIEW_SPAN_M
+var _calm_scale_alt: float = 0.0
+var _last_arc_peak: float = 0.0
 var _parallax_scroll: float = 0.0
 var _elapsed: float = 0.0
 
@@ -170,25 +172,35 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		# Smooth altitude-only scale window (no velocity coupling -> zero accordion zoom!)
-		var target_span := INITIAL_VIEW_SPAN_M * (1.0 + pow(maxf(_altitude, 0.0) / 22.0, 0.78))
-		var prev_cam_alt := _camera_alt_m
-		var span_blend := 1.0 - exp(-6.5 * dt)
+		# Hold view scale STEADY across each bounce (zero up/down accordion zoom pumping!):
+		# - Widens smoothly if the current climb exceeds our recent arc scale.
+		# - Never zooms back in mid-flight; only relaxes gently between smaller arcs or at rest.
+		if _altitude > _calm_scale_alt:
+			_calm_scale_alt = _altitude
+		else:
+			var is_resting := _altitude <= 0.01 and absf(_velocity_y) <= 0.05 and _trampoline_contact <= 0.001
+			if is_resting:
+				_calm_scale_alt = lerpf(_calm_scale_alt, 0.0, 1.0 - exp(-0.85 * dt))
+			elif _last_arc_peak > 0.0 and _calm_scale_alt > _last_arc_peak:
+				_calm_scale_alt = lerpf(_calm_scale_alt, _last_arc_peak, 1.0 - exp(-0.55 * dt))
+
+		var target_span := INITIAL_VIEW_SPAN_M * (1.0 + pow(maxf(_calm_scale_alt, 0.0) / 22.0, 0.78))
+		var span_rate := 4.5 if target_span > _view_span_m else 0.75
+		var span_blend := 1.0 - exp(-span_rate * dt)
 		_view_span_m = exp(lerpf(log(maxf(_view_span_m, 1.0)), log(maxf(target_span, 1.0)), span_blend))
 
-		# Smooth tracking camera: anchored solidly at 0m near the trampoline, smoothly follows the orb
-		# up and down with hard framing bounds so the orb can NEVER leave the playfield.
+		# Smooth tracking camera: stays rock-solid at 0m near the trampoline, glides smoothly
+		# at constant zoom during high arcs, with hard framing clamps so the orb never leaves screen.
 		var target_cam_alt := maxf(0.0, _altitude - _view_span_m * CAM_TARGET_FRAC)
-		var cam_blend := 1.0 - exp(-11.0 * dt)
+		var cam_blend := 1.0 - exp(-8.5 * dt)
 		_camera_alt_m = lerpf(_camera_alt_m, target_cam_alt, cam_blend)
 
 		var min_cam_for_top := maxf(0.0, _altitude - _view_span_m * CAM_TOP_MARGIN_FRAC)
 		var max_cam_for_bot := maxf(0.0, _altitude - _view_span_m * CAM_BOT_MARGIN_FRAC)
 		_camera_alt_m = clampf(_camera_alt_m, min_cam_for_top, max_cam_for_bot)
 
-		# Calm, speed-capped parallax scroll for distant stars only (horizon/sun/grid stay stationary)
-		var delta_screens := (_camera_alt_m - prev_cam_alt) / maxf(_view_span_m, 1.0)
-		_parallax_scroll += clampf(delta_screens, -1.8 * dt, 1.8 * dt)
+		# Keep background stars stationary so foreground motion never conflicts with the static sun/horizon
+		_parallax_scroll = 0.0
 
 		if _has_tapped and _hint_alpha > 0.0:
 			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.0)
@@ -243,8 +255,9 @@ func add_pulse(pulse: Dictionary) -> void:
 
 func add_landings(landings: Array) -> void:
 	for landing in landings:
-		_floor_impact_glow = 0.55
-		_charge_refill_flash = 0.55
+		_last_arc_peak = maxf(0.0, float(landing.get("peak_altitude", 0.0)))
+		_floor_impact_glow = 0.32
+		_charge_refill_flash = 0.35
 
 		if _landing_ripples.size() >= MAX_LANDING_RIPPLES:
 			_landing_ripples.pop_front()
@@ -306,6 +319,8 @@ func clear_effects() -> void:
 	_meteor_intensity = 0.0
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
+	_calm_scale_alt = 0.0
+	_last_arc_peak = 0.0
 	_parallax_scroll = 0.0
 	_has_tapped = false
 	_hint_alpha = 0.80
@@ -477,20 +492,14 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 		guard += 1
 		var y := _alt_to_y(rect, alt)
 		if y >= top_y and y <= bot_y:
-			# Calm low-contrast sky guide hairline (skip duplicate line over floor/trampoline at 0m)
-			if alt > 0.01:
-				draw_line(
-					Vector2(rect.position.x + rect.size.x * 0.14, y),
-					Vector2(right_x - 24.0, y),
-					Color(0.70, 0.62, 0.92, 0.04),
-					1.0
-				)
-			# Soft pastel right-edge tick mark
+			# Soft edge fade near top/bottom of ruler so ticks never pop abruptly
+			var edge_fade := clampf((y - top_y) / 36.0, 0.0, 1.0) * clampf((bot_y - y) / 36.0, 0.0, 1.0)
+			# Quiet right-edge tick notch only (no full-width moving horizontal stripes!)
 			draw_line(
-				Vector2(right_x - 18.0, y),
+				Vector2(right_x - 14.0, y),
 				Vector2(right_x, y),
-				Color(0.48, 0.84, 0.92, 0.36),
-				1.8,
+				Color(0.56, 0.80, 0.88, 0.28 * edge_fade),
+				1.6,
 				true
 			)
 			if font != null:
@@ -498,12 +507,12 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 				var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_RIGHT, -1, label_size).x
 				draw_string(
 					font,
-					Vector2(right_x - 26.0 - tw, y + label_size * 0.34),
+					Vector2(right_x - 22.0 - tw, y + label_size * 0.34),
 					txt,
 					HORIZONTAL_ALIGNMENT_LEFT,
 					-1,
 					label_size,
-					Color(0.76, 0.86, 0.94, 0.56)
+					Color(0.76, 0.84, 0.92, 0.48 * edge_fade)
 				)
 		alt += step
 
@@ -710,7 +719,7 @@ func _draw_meteor_slipstream(orb_center: Vector2, orb_r: float, sy: float) -> vo
 		var is_outer := absf(rx) > orb_r * 0.7
 		var start_y := orb_center.y + (orb_r * 0.05 if is_outer else -orb_r * 0.55)
 		var len_scale := 0.85 if is_outer else 1.10
-		var sway := sin(_elapsed * 14.0 + float(i) * 1.65) * 2.2
+		var sway := sin(_elapsed * 3.5 + float(i) * 1.65) * 1.4
 		var p_bot := Vector2(orb_center.x + rx, start_y)
 		var p_mid := Vector2(orb_center.x + rx * 0.94 + sway, start_y - ribbon_len * len_scale * 0.48)
 		var p_top := Vector2(orb_center.x + rx * 0.86 - sway * 0.5, start_y - ribbon_len * len_scale)
@@ -721,28 +730,28 @@ func _draw_meteor_slipstream(orb_center: Vector2, orb_r: float, sy: float) -> vo
 
 
 func _draw_hero_orb(center: Vector2, orb_r: float) -> void:
-	var outer_r := orb_r * (2.35 + 0.25 * _flash + 0.18 * minf(_boost, 1.0))
-	var mid_r := orb_r * (1.40 + 0.12 * _flash)
+	var outer_r := orb_r * (2.25 + 0.12 * _flash + 0.10 * minf(_boost, 1.0))
+	var mid_r := orb_r * (1.38 + 0.06 * _flash)
 
-	# Calm, soft pastel lo-fi Vaporwave orb (zero harsh strobing)
-	draw_circle(center, outer_r, Color(0.88, 0.46, 0.74, 0.11 + 0.06 * _flash))
-	draw_circle(center, mid_r, Color(0.46, 0.88, 0.94, 0.26 + 0.10 * _flash))
+	# Calm, soft pastel lo-fi Vaporwave orb (zero strobing or harsh pulse)
+	draw_circle(center, outer_r, Color(0.86, 0.48, 0.74, 0.10 + 0.03 * _flash))
+	draw_circle(center, mid_r, Color(0.48, 0.84, 0.92, 0.24 + 0.05 * _flash))
 
 	# Twin Booster Rocket plasma flame plumes streaming downward beneath both nozzles
 	if _rocket_burn_remaining > 0.0:
 		_draw_rocket_plumes(center, orb_r)
 
-	draw_circle(center, orb_r, Color(0.50, 0.88, 0.94, 1.0).lerp(Color(0.94, 0.56, 0.80, 1.0), 0.36))
-	draw_circle(center, orb_r * 0.54, Color(0.96, 0.97, 0.99, 0.92))
+	draw_circle(center, orb_r, Color(0.50, 0.86, 0.92, 1.0).lerp(Color(0.92, 0.58, 0.80, 1.0), 0.38))
+	draw_circle(center, orb_r * 0.54, Color(0.94, 0.96, 0.98, 0.90))
 
 	# Twin miniature Vaporwave thruster pods tucked at lower-left/right flanks
 	if _booster_rocket_level >= 1:
 		_draw_booster_thrusters(center, orb_r)
 
 	if _boost > 0.08 or _flash > 0.08:
-		var flare_alpha := clampf(_flash * 0.32 + minf(_boost, 1.0) * 0.22, 0.0, 0.40)
-		var flare_r := orb_r * (1.48 + 0.22 * _flash + 0.14 * minf(_boost, 1.0))
-		draw_arc(center, flare_r, 0.0, TAU, 32, Color(0.86, 0.94, 0.98, flare_alpha), 1.8, true)
+		var flare_alpha := clampf(_flash * 0.18 + minf(_boost, 1.0) * 0.14, 0.0, 0.24)
+		var flare_r := orb_r * (1.42 + 0.12 * _flash + 0.08 * minf(_boost, 1.0))
+		draw_arc(center, flare_r, 0.0, TAU, 32, Color(0.86, 0.94, 0.98, flare_alpha), 1.6, true)
 
 
 func _draw_booster_thrusters(center: Vector2, orb_r: float) -> void:
@@ -784,7 +793,7 @@ func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
 	var burn_frac := 1.0
 	if _rocket_burn_duration > 0.0:
 		burn_frac = clampf(_rocket_burn_remaining / _rocket_burn_duration, 0.20, 1.0)
-	var flicker := 0.86 + 0.14 * sin(_elapsed * 20.0)
+	var flicker := 0.96 + 0.04 * sin(_elapsed * 4.0)
 	var plume_len := orb_r * (1.85 + 0.95 * burn_frac) * flicker
 
 	for side in [-1.0, 1.0]:

@@ -85,20 +85,20 @@ void fragment() {
 	vec3 sun_col = mix(sun_top, sun_mid, smoothstep(0.0, 0.52, sun_v));
 	sun_col = mix(sun_col, sun_bot, smoothstep(0.48, 1.0, sun_v));
 
-	// Smooth horizontal cutout stripes across the lower half
-	float lower_half = smoothstep(sun_center.y, sun_center.y + 0.018, uv.y);
+	// Gentle, low-contrast atmospheric sunset bands (softened to avoid pattern-glare behind orb)
+	float lower_half = smoothstep(sun_center.y, sun_center.y + 0.028, uv.y);
 	float lower_prog = clamp((uv.y - sun_center.y) / (sun_r / 1.65), 0.0, 1.0);
-	float stripe_phase = lower_prog * 5.2;
+	float stripe_phase = lower_prog * 4.2;
 	float stripe_f = fract(stripe_phase);
 	float stripe_dist = abs(stripe_f - 0.5);
-	float gap_half = mix(0.05, 0.26, smoothstep(0.05, 0.95, lower_prog));
-	float stripe_aa = 0.045;
-	float stripe_cut = 1.0 - smoothstep(gap_half - stripe_aa, gap_half + stripe_aa, stripe_dist);
-	float stripe_mask = 1.0 - lower_half * stripe_cut;
+	float gap_half = mix(0.06, 0.22, smoothstep(0.05, 0.95, lower_prog));
+	float stripe_aa = 0.095;
+	float stripe_cut = 1.0 - smoothstep(max(0.0, gap_half - stripe_aa), gap_half + stripe_aa, stripe_dist);
+	float stripe_mask = 1.0 - lower_half * stripe_cut * 0.42;
 
-	float above_horizon = 1.0 - smoothstep(horizon_y - 0.015, horizon_y, uv.y);
+	float above_horizon = 1.0 - smoothstep(horizon_y - 0.025, horizon_y, uv.y);
 	float sun_mask = disc_edge * stripe_mask * above_horizon;
-	sky = mix(sky, sun_col, sun_mask * 0.46);
+	sky = mix(sky, sun_col, sun_mask * 0.30);
 
 	// 4. Grounded, Stationary 3D Lo-Fi Perspective Grid (no conflicting treadmill Z-scroll!)
 	float ground_dy = max(uv.y - horizon_y, 0.004);
@@ -125,22 +125,22 @@ void fragment() {
 	vec3 col_grid_x = vec3(0.45, 0.72, 0.86);
 	vec3 col_grid_z = vec3(0.72, 0.42, 0.68);
 
-	ground += col_grid_x * line_x * horizon_fade * 0.20;
-	ground += col_grid_z * line_z * horizon_fade * 0.18;
+	ground += col_grid_x * line_x * horizon_fade * 0.09;
+	ground += col_grid_z * line_z * horizon_fade * 0.08;
 
 	// Soft twilight mist near horizon
-	ground += vec3(0.48, 0.20, 0.44) * exp(-ground_dy * 16.0) * 0.14;
+	ground += vec3(0.48, 0.20, 0.44) * exp(-ground_dy * 16.0) * 0.11;
 
-	float is_ground = smoothstep(horizon_y - 0.005, horizon_y + 0.005, uv.y);
+	float is_ground = smoothstep(horizon_y - 0.008, horizon_y + 0.008, uv.y);
 	vec3 bg = mix(sky, ground, is_ground);
 
 	// 5. Gentle Pastel Horizon Glow
 	float h_dist = abs(uv.y - horizon_y);
-	float h_core = exp(-h_dist * 340.0);
-	float h_glow = exp(-h_dist * 45.0);
-	vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.15 * sin(uv.x * 3.14159 + t * 0.10));
-	bg += h_col * h_glow * 0.18;
-	bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.40) * h_core * 0.34;
+	float h_core = exp(-h_dist * 260.0);
+	float h_glow = exp(-h_dist * 40.0);
+	vec3 h_col = mix(vec3(0.84, 0.44, 0.68), vec3(0.50, 0.80, 0.90), 0.35 + 0.10 * sin(uv.x * 3.14159 + t * 0.06));
+	bg += h_col * h_glow * 0.12;
+	bg += mix(h_col, vec3(0.95, 0.88, 0.96), 0.35) * h_core * 0.18;
 
 	COLOR = vec4(bg, 1.0);
 }

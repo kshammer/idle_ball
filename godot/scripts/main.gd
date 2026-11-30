@@ -546,7 +546,7 @@ func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-2.2 * dt))
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
-	_backdrop_mat.set_shader_parameter("parallax_scroll", _arena.get_parallax_scroll() if _arena != null else 0.0)
+	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
