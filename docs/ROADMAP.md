@@ -1,0 +1,44 @@
+# Cosmic Pulse — 40-Hour App Store Design & Iteration Log
+
+## Vision & Target Experience
+- **Target Playtime:** ~40 hours of real-time check-in play (3–4 short sessions/day over 1–2 weeks), culminating in a true endgame monument (*Astral Beacon* at `10Gm`) plus Endless Mode.
+- **Core Aesthetic:** Sleek, lo-fi pastel Vaporwave — calm, zero scanlines, zero rapid vertical horizon bobbing, zero strobing, velvety polyphonic pentatonic synth audio.
+- **Architecture:** Pure-Rust authoritative simulation (`rust/idle_core`, zero Godot deps) bridged via `gdext` (`rust/idle_godot`) into a mobile-portrait-ready Godot 4.5 frontend (`godot/`).
+
+---
+
+## Completed Foundation (M1–M5)
+- **M1–M3:** Unlimited-sky vertical physics (`SkyClimb`), Per-Bounce Charge meter, Vapor Trampoline, Auto-Thruster, Booster Rocket, 9 Sky Zones (`0m` → `10Gm`), Horizon Shift Prestige, frosted-glass Store modal, click-free `HarmonicAudio`.
+- **M4 (Physics, Camera & Eye Comfort):** Symmetric constant-per-arc parabolic gravity (`arc_gravity_for_peak`), coupled ~68ms harmonic trampoline dip (`trampoline_contact == trampoline_flex`), single-state zero-lag tracking camera locked to `_camera_alt_m` with hard framing bounds, cross-fading nested altimeter ruler, zero zoom pumping or moving horizontal stripes.
+- **M5 (Active/Idle Depth & Cliff Rebalance):** Perfect Bounce timing (`★ PERFECT ×2 ★`), 16 Floating Sky Rings + Golden Prism Rings, Bounce Streaks (`1.0x → 6.0x`), Orbital Harvesters, Stage-2 Ignition (`@250m`), Kinetic Capacitor slingshots, Stage-3 Warp Core (`@10km`), Swappable Flight Cores (`Pulse` / `Harvester` / `Slam`), Bulk Buy (`×1/×10/MAX`), Prestige Auto-Buyer, 10 Permanent Milestones, Offline Earnings (`Save v5` w/ seamless `v4` migration), Ultra-Slow Shifting Biome Backdrop (`Ground Grid → Clouds → Curved Planet Arc → Lunar Crescent → Deep Nebula & Ringed Gas Giant`), and true ~10× progression cliffs with constant-energy pulses (`sqrt(v² + thrust²)`).
+
+---
+
+## Active 40-Hour App Store Roadmap
+
+### Milestone 6 — Real-Time Check-In Loop (Act I → II Bridge) [DONE]
+- [x] **Real-Time Research Lab (`10` timed projects, `5m → 8h` real wall-clock time):** Runs in background via Unix timestamps even when app is closed! Grants permanent multi-layer unlocks (*Cryo Thrusters*, *Offline Vault +4h*, *Lab Multiplexer*, *Prism Magnetics*, *Streak Stabilizer*, *Drone Overclock*, *Harmonic Resonance*, *Capacitor Tuning*, *Warp Cooling*, *Deep-Space Telemetry*).
+- [x] **Rotating Cosmic Events (2-hour wall-clock cycle):** Calm ambient world states (*Solar Wind +35% Thrust*, *Meteor Shower 2× Slams*, *Prism Drift: Extra Golden Rings*, *Harmonic Tide +40% Energy*).
+- [x] **Next-Goal Cliff Tracker:** Clean subtle one-line goal indicator in the top HUD showing your immediate next unlock or prestige target.
+- [x] **Overdrive Boost & 2× Offline Claim Hooks:** Time-limited `+50% Overdrive` boost & `2×` offline earnings claim hook cleanly separated in Rust so Google Play / App Store Rewarded Ads or a one-time Cosmic Pass IAP can plug right in later.
+
+### Milestone 7 — Act II & III Endgame (Cosmic Fold, Echo Orb, Challenges & Finale)
+- [ ] **Cosmic Fold (2nd Prestige Layer at `1Mm+` → Void Prisms):** Resets Starlight Shards & runs to earn permanent **Void Prisms** & unlock 4 game-changing Relics:
+  - **Echo Orb:** Spawns a serene translucent pastel twin orb bouncing in harmonic phase alongside the hero orb (+50%/lv Echo Energy on every bounce!).
+  - **Chrono Lab:** Halves Research Lab durations per level.
+  - **Infinite Streak:** Raises Bounce Streak cap from `6×` → `18×`.
+  - **Astral Headstart:** Keeps Trampoline + Auto-Thruster + Booster Rocket Lv 1 after every Horizon Shift.
+- [ ] **6 Cosmic Challenges:** Optional rule-twist runs (*AFK-Only Ascent*, *Heavy Gravity 2×*, *No Rockets*, *Single-Charge Precision*, *No Trampoline Sprint*, *Deep Orbit Trial*) rewarding permanent `+35%` Energy multipliers each.
+- [ ] **Astral Beacon Finale (`10Gm`):** 5-stage endgame monument built at `10Gm Infinite Vapor` with total playtime stats & victory screen.
+
+### Milestone 8 — App Store Polish (Themes, Synth Packs, Haptics & Settings)
+- [ ] **4 Calm Lo-Fi Color Themes:** *Twilight Vapor* (default), *Kyoto Sakura*, *Mint Cyber*, *Warm Amber* — earned via Milestones/Challenges and selectable in Settings, smoothly tinting backdrop & accents.
+- [ ] **3 Harmonic Synth Instruments:** *Vapor Sine*, *Lo-Fi Rhodes*, *Dream Pad*.
+- [ ] **Settings Modal & Mobile Polish:** Volume slider, Haptics toggle (`Input.vibrate_handheld` on Perfect Bounce / Slam / Unlock), Export/Import Save Code (Base64 JSON backup), and total playtime / lifetime stats panel.
+
+---
+
+## Monetization Architecture (Ethical, Zero Pay-to-Win)
+1. **Cosmic Supporter Pack ($3.99–$4.99 one-time IAP):** Permanent ad-free 2× Offline Claim, 24h Offline Cap, +1 Research Lab Slot, and instant access to all cosmetic themes/synths.
+2. **Opt-In Rewarded Ads (never forced):** 2× Welcome Back Offline Earnings; +2h of `+50% Overdrive Energy` (stackable up to 8h).
+3. **Export Targets (Future Packaging):** Android AAB (`aarch64-linux-android` + Godot Android export template) and iOS Xcode export (`aarch64-apple-ios`).

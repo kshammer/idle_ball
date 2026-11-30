@@ -19,6 +19,8 @@ var _shards_label: Label
 var _combo_divider: Label
 var _combo_label: Label
 var _zone_progress_bar: ProgressBar
+var _next_goal_label: Label
+var _cosmic_event_label: Label
 var _sound_button: Button
 var _reset_button: Button
 
@@ -33,6 +35,7 @@ var _reset_overlay: Control
 var _offline_overlay: Control
 var _offline_desc_label: Label
 var _autosave_timer: float = 0.0
+var _clock_tick_timer: float = 0.0
 var _last_energy_text: String = ""
 var _last_store_notifications: int = -1
 var _zone_mood: float = 0.0
@@ -48,6 +51,10 @@ func _ready() -> void:
 	_init_audio()
 	_build_ui()
 	_load_game()
+	if _sim != null:
+		var boot_done: Array = _sim.tick_clock(int(Time.get_unix_time_from_system()))
+		if not boot_done.is_empty():
+			_arena.add_research_completions(boot_done)
 	_refresh_ui()
 	if _sim != null:
 		var init_hud: Dictionary = _sim.get_hud_snapshot()
@@ -77,11 +84,13 @@ func _sync_store_window(hud: Dictionary) -> void:
 	if _store_window == null or _sim == null:
 		return
 	var bulk_mode := _store_window.get_bulk_mode()
+	var now_ts := int(Time.get_unix_time_from_system())
 	_store_window.update_store(
 		hud,
 		_sim.get_upgrades_for_bulk(bulk_mode),
 		_sim.get_prestige_upgrades(),
-		_sim.get_milestones()
+		_sim.get_milestones(),
+		_sim.get_research_projects(now_ts)
 	)
 
 
@@ -159,6 +168,8 @@ func _build_ui() -> void:
 	_store_window.bulk_mode_changed.connect(_on_bulk_mode_changed)
 	_store_window.auto_buyer_toggled.connect(_on_auto_buyer_toggled)
 	_store_window.flight_core_selected.connect(_on_flight_core_selected)
+	_store_window.research_requested.connect(_on_research_requested)
+	_store_window.overdrive_requested.connect(_on_overdrive_requested)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
 	add_child(_store_window)
@@ -316,6 +327,28 @@ func _build_hud_panel() -> PanelContainer:
 	_zone_progress_bar.add_theme_stylebox_override("background", zp_bg)
 	_zone_progress_bar.add_theme_stylebox_override("fill", zp_fill)
 	vbox.add_child(_zone_progress_bar)
+
+	# Quiet Next-Cliff breadcrumb & active 2h Cosmic Event / Overdrive indicator
+	var goal_row := HBoxContainer.new()
+	goal_row.name = "GoalEventRow"
+	goal_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(goal_row)
+
+	_next_goal_label = Label.new()
+	_next_goal_label.name = "NextGoalLabel"
+	_next_goal_label.text = "NEXT CLIFF: Vapor Trampoline (200 ⚡)"
+	_next_goal_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_next_goal_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_next_goal_label.add_theme_font_size_override("font_size", 15)
+	_next_goal_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.96, 0.86))
+	goal_row.add_child(_next_goal_label)
+
+	_cosmic_event_label = Label.new()
+	_cosmic_event_label.name = "CosmicEventLabel"
+	_cosmic_event_label.text = "SOLAR WIND • +35%"
+	_cosmic_event_label.add_theme_font_size_override("font_size", 15)
+	_cosmic_event_label.add_theme_color_override("font_color", Color(0.96, 0.80, 0.56, 0.92))
+	goal_row.add_child(_cosmic_event_label)
 
 	return panel
 
@@ -513,11 +546,16 @@ func _build_offline_overlay() -> Control:
 
 	var btn_row := HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 16)
 	vbox.add_child(btn_row)
 
 	var collect_btn := _make_modal_button("Collect ⚡", Color(0.09, 0.24, 0.34, 0.95), Color(0.48, 0.88, 0.94, 0.92))
 	collect_btn.pressed.connect(func() -> void: _offline_overlay.visible = false)
 	btn_row.add_child(collect_btn)
+
+	var double_btn := _make_modal_button("2× Overdrive ⚡", Color(0.32, 0.12, 0.34, 0.95), Color(0.96, 0.78, 0.50, 0.94))
+	double_btn.pressed.connect(_on_offline_double_pressed)
+	btn_row.add_child(double_btn)
 
 	return overlay
 
@@ -647,6 +685,15 @@ func _process(delta: float) -> void:
 		_arena.add_milestone_unlocks(milestones)
 		_audio.play_upgrade()
 
+	_clock_tick_timer += dt
+	if _clock_tick_timer >= 1.0:
+		_clock_tick_timer = 0.0
+		var completed_res: Array = _sim.tick_clock(int(Time.get_unix_time_from_system()))
+		if not completed_res.is_empty():
+			_arena.add_research_completions(completed_res)
+			_audio.play_prestige_chord()
+			_save_game()
+
 	var hud: Dictionary = _sim.get_hud_snapshot()
 	_arena.update_state(hud, dt, _sim.get_sky_rings())
 	_sync_backdrop_uniforms(hud, dt)
@@ -732,6 +779,16 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 		_combo_label.text = "STREAK %d • %.2fx" % [streak, combo_mult]
 
 	_zone_progress_bar.value = clampf(float(hud.get("zone_progress_frac", 0.0)), 0.0, 1.0)
+	_next_goal_label.text = String(hud.get("next_goal_text", ""))
+	if bool(hud.get("overdrive_active", false)):
+		_cosmic_event_label.text = "⚡ +50%% (%s)" % String(hud.get("overdrive_formatted", ""))
+		_cosmic_event_label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.52, 0.98))
+	else:
+		_cosmic_event_label.text = "%s • %s" % [
+			String(hud.get("cosmic_event_name", "Solar Wind")).to_upper(),
+			String(hud.get("cosmic_event_effect", "+35% Thrust"))
+		]
+		_cosmic_event_label.add_theme_color_override("font_color", Color(0.84, 0.78, 0.98, 0.88))
 
 	var notifications := int(hud.get("total_store_notifications", 0))
 	if notifications != _last_store_notifications:
@@ -794,6 +851,38 @@ func _on_flight_core_selected(core_key: String) -> void:
 		var hud: Dictionary = _sim.get_hud_snapshot()
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_research_requested(key: String) -> void:
+	if _sim == null:
+		return
+	var now_ts := int(Time.get_unix_time_from_system())
+	if _sim.start_research(key, now_ts):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_overdrive_requested() -> void:
+	if _sim == null:
+		return
+	_sim.activate_overdrive(7200.0)
+	_audio.play_prestige_chord()
+	var hud: Dictionary = _sim.get_hud_snapshot()
+	_refresh_ui(hud)
+	_save_game()
+
+
+func _on_offline_double_pressed() -> void:
+	_offline_overlay.visible = false
+	if _sim == null:
+		return
+	var bonus: float = _sim.claim_offline_double_bonus()
+	if bonus > 0.0:
+		_audio.play_upgrade()
+		_refresh_ui()
 		_save_game()
 
 

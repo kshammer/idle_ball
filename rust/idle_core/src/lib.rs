@@ -3,6 +3,7 @@
 pub mod economy;
 pub mod format;
 pub mod physics;
+pub mod research;
 pub mod save;
 
 pub use economy::{
@@ -18,6 +19,10 @@ pub use physics::{
     SKY_RING_ALTITUDES, SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION, ZoneUnlockEvent,
     arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
     peak_altitude_for_launch_speed,
+};
+pub use research::{
+    ActiveResearch, COSMIC_EVENT_WINDOW_SECS, CosmicEventId, MAX_OVERDRIVE_SECS,
+    OVERDRIVE_ENERGY_MULT, ResearchCompleteEvent, ResearchId, ResearchView, format_duration_secs,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
@@ -58,6 +63,13 @@ pub struct Simulation {
     total_rings_collected: u64,
     best_meteor_mult: f64,
     unlocked_milestones: HashSet<MilestoneId>,
+    completed_research: HashSet<ResearchId>,
+    active_research: Vec<ActiveResearch>,
+    current_cosmic_event: CosmicEventId,
+    cosmic_event_remaining_secs: u64,
+    overdrive_remaining_secs: f64,
+    last_offline_energy_gained: f64,
+    total_playtime_secs: f64,
     trampoline_flex: f32,
     trampoline_flex_vel: f32,
     peak_emitted_this_arc: bool,
@@ -109,6 +121,13 @@ impl Simulation {
             total_rings_collected: 0,
             best_meteor_mult: 1.0,
             unlocked_milestones: HashSet::new(),
+            completed_research: HashSet::new(),
+            active_research: Vec::new(),
+            current_cosmic_event: CosmicEventId::SolarWind,
+            cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
+            overdrive_remaining_secs: 0.0,
+            last_offline_energy_gained: 0.0,
+            total_playtime_secs: 0.0,
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
             peak_emitted_this_arc: false,
@@ -133,6 +152,10 @@ impl Simulation {
         }
         let dt = dt.clamp(0.0, 0.1);
         self.eps.advance(dt);
+        self.total_playtime_secs += dt as f64;
+        if self.overdrive_remaining_secs > 0.0 {
+            self.overdrive_remaining_secs = (self.overdrive_remaining_secs - dt as f64).max(0.0);
+        }
 
         let mut auto_pulses = Vec::new();
         if self.upgrades.auto_pulse >= 1 {
@@ -158,7 +181,19 @@ impl Simulation {
             self.add_energy(drone_rate * dt as f64);
         }
 
-        let warp_mult = self.prestige_upgrades.warp_thrust_mult();
+        let warp_mult = self.prestige_upgrades.warp_thrust_mult()
+            * self.research_thrust_mult()
+            * self.current_cosmic_event.thrust_mult();
+        let warp_stage_mult = if self.has_research(ResearchId::WarpCooling) {
+            1.40
+        } else {
+            1.0
+        };
+        let cap_research_mult = if self.has_research(ResearchId::CapacitorTuning) {
+            1.35
+        } else {
+            1.0
+        };
         let params = SkyClimbParams {
             trampoline_level: self.upgrades.trampoline,
             trampoline_retention: self.upgrades.trampoline_retention(),
@@ -168,15 +203,26 @@ impl Simulation {
             rocket_accel: self.upgrades.rocket_accel(warp_mult, self.active_core),
             rocket_burn_duration: self.upgrades.rocket_burn_duration() as f32,
             stage_two_level: self.upgrades.stage_two_booster,
-            stage_two_accel: self.upgrades.stage_two_accel(warp_mult, self.active_core),
+            stage_two_accel: self
+                .upgrades
+                .stage_two_accel(warp_mult * warp_stage_mult, self.active_core),
             stage_two_burn_duration: self.upgrades.stage_two_burn_duration() as f32,
-            kinetic_capacitor_boost: self.upgrades.kinetic_capacitor_boost(),
+            kinetic_capacitor_boost: (self.upgrades.kinetic_capacitor_boost() * cap_research_mult)
+                .min(0.85),
             stage_three_level: self.upgrades.stage_three_warp,
-            stage_three_accel: self.upgrades.stage_three_accel(warp_mult, self.active_core),
+            stage_three_accel: self
+                .upgrades
+                .stage_three_accel(warp_mult * warp_stage_mult, self.active_core),
             stage_three_burn_duration: self.upgrades.stage_three_burn_duration() as f32,
             ring_resonance_level: self.prestige_upgrades.ring_resonance,
             ring_resonance_per_ring: self.prestige_upgrades.ring_resonance_per_ring(),
-            core_meteor_bonus_mult: self.active_core.meteor_bonus_mult(),
+            prism_rings_enabled: self.prism_rings_enabled(),
+            ring_energy_multiplier: self.ring_energy_multiplier(),
+            landing_energy_multiplier: self.harmonic_research_mult(),
+            global_energy_multiplier: self.global_energy_multiplier(),
+            core_meteor_bonus_mult: self.active_core.meteor_bonus_mult()
+                * cap_research_mult
+                * self.current_cosmic_event.meteor_mult(),
             prestige_energy_multiplier: self.prestige_upgrades.starlight_yield_mult(),
             milestone_energy_multiplier: self.milestone_energy_multiplier(),
             combo_multiplier: self.combo_multiplier(),
@@ -347,7 +393,9 @@ impl Simulation {
         }
 
         self.orb.charge = (self.orb.charge - 1.0).max(0.0);
-        let warp_mult = self.prestige_upgrades.warp_thrust_mult();
+        let warp_mult = self.prestige_upgrades.warp_thrust_mult()
+            * self.research_thrust_mult()
+            * self.current_cosmic_event.thrust_mult();
         let thrust = self.upgrades.tap_launch_speed(warp_mult);
         if self.orb.velocity_y <= 0.0 {
             self.orb.velocity_y = thrust;
@@ -379,13 +427,14 @@ impl Simulation {
         }
 
         let perfect_mult = if is_perfect {
-            2.0 * self.active_core.perfect_energy_mult()
+            2.0 * self.active_core.perfect_energy_mult() * self.harmonic_research_mult()
         } else {
             1.0
         };
         let pulse_energy = (self.upgrades.impact_base_value() * 0.20).max(0.20)
             * perfect_mult
             * self.combo_multiplier()
+            * self.global_energy_multiplier()
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier();
         self.add_energy(pulse_energy);
@@ -468,8 +517,14 @@ impl Simulation {
         if self.run_best_altitude < PRESTIGE_MIN_ALTITUDE {
             0
         } else {
-            ((self.run_best_altitude / 1_250.0).powf(0.58)
+            let research_mult = if self.has_research(ResearchId::DeepSpaceTelemetry) {
+                1.50
+            } else {
+                1.0
+            };
+            (((self.run_best_altitude / 1_250.0).powf(0.58)
                 * (1.0 + (self.run_total_energy.max(1.0).log10() / 7.5)))
+                * research_mult)
                 .floor()
                 .max(1.0) as u64
         }
@@ -737,17 +792,28 @@ impl Simulation {
             return OfflineReport::default();
         }
 
-        let capped_secs = raw_elapsed.min(OFFLINE_MAX_SECS);
+        let offline_cap = if self.has_research(ResearchId::OfflineVault) {
+            OFFLINE_MAX_SECS + 4 * 3600
+        } else {
+            OFFLINE_MAX_SECS
+        };
+        let capped_secs = raw_elapsed.min(offline_cap);
+        let offline_research_mult = if self.has_research(ResearchId::OfflineVault) {
+            1.25
+        } else {
+            1.0
+        };
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
         let base_drone_eps = self
             .upgrades
             .drone_base_eps(self.run_best_altitude.max(10.0) * 0.45, self.active_core)
+            * self.drone_research_mult()
             * zone_mult
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier();
         let auto_baseline_eps = if self.upgrades.trampoline >= 1 && self.upgrades.auto_pulse >= 1 {
             let ref_peak = self.run_best_altitude.max(12.0);
-            let peak_factor = (ref_peak / 3.0).max(0.4).powf(0.96);
+            let peak_factor = (ref_peak / 3.5).max(0.35).powf(0.90);
             (self.upgrades.impact_base_value()
                 * peak_factor
                 * self.upgrades.trampoline_multiplier()
@@ -761,16 +827,24 @@ impl Simulation {
 
         let offline_rate = ((self.last_eps_snapshot * 0.55)
             .max(base_drone_eps + auto_baseline_eps))
-            * self.active_core.offline_mult();
+            * self.active_core.offline_mult()
+            * offline_research_mult;
         let gained = offline_rate * (capped_secs as f64);
         if !gained.is_finite() || gained <= 0.0 {
             return OfflineReport::default();
+        }
+
+        // Advance Overdrive timer while offline too
+        if self.overdrive_remaining_secs > 0.0 {
+            self.overdrive_remaining_secs =
+                (self.overdrive_remaining_secs - capped_secs as f64).max(0.0);
         }
 
         self.energy += gained;
         self.total_energy += gained;
         self.run_total_energy += gained;
         self.last_eps_snapshot = offline_rate;
+        self.last_offline_energy_gained = gained;
 
         OfflineReport {
             elapsed_secs: capped_secs,
@@ -778,13 +852,234 @@ impl Simulation {
         }
     }
 
+    /// Doubles the most recently claimed offline earnings once (rewarded-ad / Cosmic Pass hook).
+    pub fn claim_offline_double_bonus(&mut self) -> f64 {
+        let bonus = self.last_offline_energy_gained;
+        if bonus <= 0.0 {
+            return 0.0;
+        }
+        self.last_offline_energy_gained = 0.0;
+        self.energy += bonus;
+        self.total_energy += bonus;
+        self.run_total_energy += bonus;
+        bonus
+    }
+
+    /// Updates wall-clock Cosmic Event and completes any finished Research Lab projects.
+    pub fn tick_clock(&mut self, now_unix_secs: u64) -> Vec<ResearchCompleteEvent> {
+        if now_unix_secs > 0 {
+            let (ev, rem) = CosmicEventId::for_timestamp(now_unix_secs);
+            self.current_cosmic_event = ev;
+            self.cosmic_event_remaining_secs = rem;
+        }
+
+        let mut completed_now = Vec::new();
+        let mut still_active = Vec::with_capacity(self.active_research.len());
+        for act in self.active_research.drain(..) {
+            if act.is_complete(now_unix_secs) {
+                if self.completed_research.insert(act.id) {
+                    completed_now.push(ResearchCompleteEvent {
+                        id: act.id,
+                        name: act.id.name(),
+                    });
+                }
+            } else {
+                still_active.push(act);
+            }
+        }
+        self.active_research = still_active;
+        completed_now
+    }
+
+    /// Starts a real-time Research Lab project if affordable, not completed, and a slot is free.
+    pub fn start_research(&mut self, id: ResearchId, now_unix_secs: u64) -> bool {
+        if self.completed_research.contains(&id)
+            || self.active_research.iter().any(|a| a.id == id)
+            || self.active_research.len() >= self.max_research_slots()
+        {
+            return false;
+        }
+        let cost = id.cost_energy();
+        if !self.energy.is_finite() || self.energy < cost {
+            return false;
+        }
+        self.energy = (self.energy - cost).max(0.0);
+        let dur = id.base_duration_secs();
+        self.active_research.push(ActiveResearch {
+            id,
+            started_unix_secs: now_unix_secs,
+            duration_secs: dur,
+        });
+        true
+    }
+
+    pub fn research_projects(&self, now_unix_secs: u64) -> Vec<ResearchView> {
+        let has_slot = self.active_research.len() < self.max_research_slots();
+        ResearchId::ALL
+            .iter()
+            .map(|&id| {
+                let completed = self.completed_research.contains(&id);
+                let active = self.active_research.iter().copied().find(|a| a.id == id);
+                ResearchView::build(
+                    id,
+                    completed,
+                    active,
+                    self.energy,
+                    has_slot,
+                    1.0,
+                    now_unix_secs,
+                )
+            })
+            .collect()
+    }
+
+    pub fn has_research(&self, id: ResearchId) -> bool {
+        self.completed_research.contains(&id)
+    }
+
+    pub fn max_research_slots(&self) -> usize {
+        if self.has_research(ResearchId::LabMultiplexer) {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn active_research_count(&self) -> usize {
+        self.active_research.len()
+    }
+
+    pub fn completed_research_count(&self) -> usize {
+        self.completed_research.len()
+    }
+
+    /// Activates or extends `+50% Overdrive Energy` boost (capped at 8 hours).
+    pub fn activate_overdrive(&mut self, duration_secs: f64) {
+        if duration_secs.is_finite() && duration_secs > 0.0 {
+            self.overdrive_remaining_secs =
+                (self.overdrive_remaining_secs + duration_secs).min(MAX_OVERDRIVE_SECS);
+        }
+    }
+
+    pub fn overdrive_remaining_secs(&self) -> f64 {
+        self.overdrive_remaining_secs
+    }
+
+    pub fn current_cosmic_event(&self) -> (CosmicEventId, u64) {
+        (self.current_cosmic_event, self.cosmic_event_remaining_secs)
+    }
+
+    pub fn total_playtime_secs(&self) -> f64 {
+        self.total_playtime_secs
+    }
+
+    fn research_thrust_mult(&self) -> f64 {
+        if self.has_research(ResearchId::CryoThrusters) {
+            1.25
+        } else {
+            1.0
+        }
+    }
+
+    fn drone_research_mult(&self) -> f64 {
+        if self.has_research(ResearchId::DroneOverclock) {
+            1.80
+        } else {
+            1.0
+        }
+    }
+
+    fn harmonic_research_mult(&self) -> f64 {
+        if self.has_research(ResearchId::HarmonicResonance) {
+            1.50
+        } else {
+            1.0
+        }
+    }
+
+    fn prism_rings_enabled(&self) -> bool {
+        self.prestige_upgrades.ring_resonance >= 1
+            || self.has_research(ResearchId::PrismMagnetics)
+            || self.current_cosmic_event == CosmicEventId::PrismDrift
+    }
+
+    fn ring_energy_multiplier(&self) -> f64 {
+        let research = if self.has_research(ResearchId::PrismMagnetics) {
+            1.50
+        } else {
+            1.0
+        };
+        research * self.current_cosmic_event.ring_energy_mult()
+    }
+
+    fn global_energy_multiplier(&self) -> f64 {
+        let od = if self.overdrive_remaining_secs > 0.0 {
+            OVERDRIVE_ENERGY_MULT
+        } else {
+            1.0
+        };
+        od * self.current_cosmic_event.global_energy_mult()
+    }
+
+    /// Returns a clear, motivating "Next Goal" cliff guide string for the HUD.
+    pub fn next_goal_text(&self) -> String {
+        let unlock_order = [
+            UpgradeId::Trampoline,
+            UpgradeId::AutoPulse,
+            UpgradeId::BoosterRocket,
+            UpgradeId::OrbitalDrones,
+            UpgradeId::StageTwoBooster,
+            UpgradeId::KineticCapacitor,
+        ];
+        for id in unlock_order {
+            if self.upgrades.level(id) == 0 {
+                return format!(
+                    "NEXT CLIFF: {} ({} ⚡)",
+                    id.name(),
+                    format_number(self.upgrades.cost(id))
+                );
+            }
+        }
+        if self.prestige_count == 0 && !self.can_prestige() {
+            return format!(
+                "NEXT GOAL: Horizon Shift ({} / 2.5km)",
+                format_altitude(self.run_best_altitude)
+            );
+        }
+        if self.can_prestige() && self.prestige_count == 0 {
+            return format!(
+                "READY: Horizon Shift (+{} ★ Shards)",
+                self.pending_prestige_shards()
+            );
+        }
+        if self.upgrades.level(UpgradeId::StageThreeWarp) == 0 {
+            return format!(
+                "NEXT CLIFF: Stage-3 Warp Core ({} ⚡)",
+                format_number(self.upgrades.cost(UpgradeId::StageThreeWarp))
+            );
+        }
+        if let Some(nz) = self.next_sky_zone() {
+            return format!(
+                "NEXT ZONE: {} ({})",
+                nz.name,
+                format_altitude(nz.min_altitude)
+            );
+        }
+        "ENDLESS ASCENT • INFINITE VAPOR".to_string()
+    }
+
     pub fn bounce_streak(&self) -> u32 {
         self.bounce_streak
     }
 
     pub fn combo_multiplier(&self) -> f64 {
-        let first_tier = self.bounce_streak.min(25) as f64 * 0.10;
-        let second_tier = self.bounce_streak.saturating_sub(25).min(50) as f64 * 0.03;
+        let cap1 = if self.has_research(ResearchId::StreakStabilizer) {
+            45
+        } else {
+            25
+        };
+        let first_tier = self.bounce_streak.min(cap1) as f64 * 0.10;
+        let second_tier = self.bounce_streak.saturating_sub(cap1).min(50) as f64 * 0.03;
         1.0 + first_tier + second_tier
     }
 
@@ -796,15 +1091,20 @@ impl Simulation {
             return 0.0;
         }
         let zone_mult = sky_zone_for_altitude(self.orb.best_altitude).multiplier;
-        base * zone_mult
+        base * self.drone_research_mult()
+            * zone_mult
             * self.combo_multiplier()
+            * self.global_energy_multiplier()
             * self.prestige_upgrades.starlight_yield_mult()
             * self.milestone_energy_multiplier()
     }
 
     /// Returns all floating Sky Rings (including Golden Prism status) for the current arc.
     pub fn sky_rings(&self) -> Vec<SkyRingView> {
-        let res_lv = self.prestige_upgrades.ring_resonance;
+        let res_lv = self
+            .prestige_upgrades
+            .ring_resonance
+            .max(u32::from(self.prism_rings_enabled()));
         SKY_RING_ALTITUDES
             .iter()
             .enumerate()
@@ -943,6 +1243,13 @@ impl Simulation {
             .collect();
         unlocked.sort();
 
+        let mut completed_res: Vec<String> = self
+            .completed_research
+            .iter()
+            .map(|r| r.as_key().to_string())
+            .collect();
+        completed_res.sort();
+
         let eps_snap = self.energy_per_sec().max(self.drone_eps());
         let payload = SaveData {
             version: SAVE_VERSION,
@@ -978,6 +1285,10 @@ impl Simulation {
             best_streak: self.best_streak,
             best_meteor_mult: self.best_meteor_mult,
             unlocked_milestones: unlocked,
+            completed_research: completed_res,
+            active_research: self.active_research.clone(),
+            overdrive_remaining_secs: self.overdrive_remaining_secs,
+            total_playtime_secs: self.total_playtime_secs,
             last_saved_unix_secs: now_unix_secs,
             last_eps_snapshot: eps_snap,
         };
@@ -1013,6 +1324,11 @@ impl Simulation {
             .unlocked_milestones
             .iter()
             .filter_map(|k| MilestoneId::from_key(k))
+            .collect();
+        let completed_research: HashSet<ResearchId> = data
+            .completed_research
+            .iter()
+            .filter_map(|k| ResearchId::from_key(k))
             .collect();
 
         let mut sim = Self {
@@ -1056,6 +1372,13 @@ impl Simulation {
             total_rings_collected: data.total_rings_collected,
             best_meteor_mult: data.best_meteor_mult,
             unlocked_milestones,
+            completed_research,
+            active_research: data.active_research,
+            current_cosmic_event: CosmicEventId::SolarWind,
+            cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
+            overdrive_remaining_secs: data.overdrive_remaining_secs,
+            last_offline_energy_gained: 0.0,
+            total_playtime_secs: data.total_playtime_secs,
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
             peak_emitted_this_arc: false,
@@ -1269,5 +1592,52 @@ mod tests {
         // Trampoline Lv 1 keeps 55% height
         let ratio = peaks[1] / peaks[0];
         assert!((ratio - 0.55).abs() < 0.02, "got ratio {ratio:.3}");
+    }
+
+    #[test]
+    fn research_lab_wall_clock_cosmic_events_overdrive_and_next_goal() {
+        let mut sim = Simulation::new();
+        assert!(sim.next_goal_text().contains("Vapor Trampoline"));
+        assert_eq!(sim.max_research_slots(), 1);
+
+        // Start Cryo Thrusters (500 ⚡, 5m = 300s)
+        seed_energy(&mut sim, 600_000.0);
+        let t0 = 1_700_000_000_u64;
+        assert!(sim.start_research(ResearchId::CryoThrusters, t0));
+        assert_eq!(sim.active_research_count(), 1);
+        // Second project blocked until slot frees or LabMultiplexer completes
+        assert!(!sim.start_research(ResearchId::OfflineVault, t0));
+
+        // 150s later -> still in progress
+        assert!(sim.tick_clock(t0 + 150).is_empty());
+        assert!(!sim.has_research(ResearchId::CryoThrusters));
+
+        // 300s later -> completes!
+        let done = sim.tick_clock(t0 + 300);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].id, ResearchId::CryoThrusters);
+        assert!(sim.has_research(ResearchId::CryoThrusters));
+
+        // Complete LabMultiplexer -> 2 concurrent slots!
+        assert!(sim.start_research(ResearchId::LabMultiplexer, t0 + 300));
+        let done2 = sim.tick_clock(t0 + 300 + 5400);
+        assert_eq!(done2.len(), 1);
+        assert_eq!(sim.max_research_slots(), 2);
+
+        // Cosmic Event rotates cleanly across 2-hour buckets
+        let (ev0, _) = CosmicEventId::for_timestamp(0);
+        let (ev1, _) = CosmicEventId::for_timestamp(COSMIC_EVENT_WINDOW_SECS);
+        let (ev2, _) = CosmicEventId::for_timestamp(COSMIC_EVENT_WINDOW_SECS * 2);
+        let (ev3, _) = CosmicEventId::for_timestamp(COSMIC_EVENT_WINDOW_SECS * 3);
+        assert_eq!(ev0, CosmicEventId::SolarWind);
+        assert_eq!(ev1, CosmicEventId::MeteorShower);
+        assert_eq!(ev2, CosmicEventId::PrismDrift);
+        assert_eq!(ev3, CosmicEventId::HarmonicTide);
+
+        // Overdrive stacks cleanly up to 8h and decays in step()
+        sim.activate_overdrive(7200.0);
+        assert!((sim.overdrive_remaining_secs() - 7200.0).abs() < 1e-6);
+        sim.step(0.1);
+        assert!(sim.overdrive_remaining_secs() < 7200.0);
     }
 }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::economy::FlightCore;
 use crate::physics::ChamberMode;
+use crate::research::ActiveResearch;
 
 /// Current save schema version.
 pub const SAVE_VERSION: u32 = 5;
@@ -60,6 +61,14 @@ pub struct SaveData {
     #[serde(default)]
     pub unlocked_milestones: Vec<String>,
     #[serde(default)]
+    pub completed_research: Vec<String>,
+    #[serde(default)]
+    pub active_research: Vec<ActiveResearch>,
+    #[serde(default)]
+    pub overdrive_remaining_secs: f64,
+    #[serde(default)]
+    pub total_playtime_secs: f64,
+    #[serde(default)]
     pub last_saved_unix_secs: u64,
     #[serde(default)]
     pub last_eps_snapshot: f64,
@@ -91,6 +100,9 @@ impl SaveData {
         self.best_altitude =
             sanitize_non_negative_f64(self.best_altitude).max(self.run_best_altitude);
         self.best_meteor_mult = sanitize_non_negative_f64(self.best_meteor_mult).max(1.0);
+        self.overdrive_remaining_secs = sanitize_non_negative_f64(self.overdrive_remaining_secs)
+            .min(crate::research::MAX_OVERDRIVE_SECS);
+        self.total_playtime_secs = sanitize_non_negative_f64(self.total_playtime_secs);
         self.last_eps_snapshot = sanitize_non_negative_f64(self.last_eps_snapshot);
         self.auto_buyer = self.auto_buyer.min(1);
         if self.auto_buyer == 0 {

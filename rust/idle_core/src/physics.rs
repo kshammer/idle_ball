@@ -251,6 +251,10 @@ pub(crate) struct SkyClimbParams {
     pub stage_three_burn_duration: f32,
     pub ring_resonance_level: u32,
     pub ring_resonance_per_ring: f64,
+    pub prism_rings_enabled: bool,
+    pub ring_energy_multiplier: f64,
+    pub landing_energy_multiplier: f64,
+    pub global_energy_multiplier: f64,
     pub core_meteor_bonus_mult: f64,
     pub prestige_energy_multiplier: f64,
     pub milestone_energy_multiplier: f64,
@@ -623,6 +627,8 @@ pub(crate) fn step_sky_climb(
                     * meteor_multiplier
                     * ring_resonance_mult
                     * params.combo_multiplier
+                    * params.landing_energy_multiplier
+                    * params.global_energy_multiplier
                     * params.prestige_energy_multiplier
                     * params.milestone_energy_multiplier;
 
@@ -733,7 +739,12 @@ fn collect_crossed_sky_rings(
             collected_rings[idx] = true;
             *rings_collected_this_arc = rings_collected_this_arc.saturating_add(1);
 
-            let is_prism = is_prism_ring_index(idx, params.ring_resonance_level);
+            let is_prism = is_prism_ring_index(
+                idx,
+                params
+                    .ring_resonance_level
+                    .max(u32::from(params.prism_rings_enabled)),
+            );
             let charge_grant = if is_prism { 2.0 } else { 1.0 };
             let max_c = orb.max_charge as f64;
             let charge_refilled = orb.charge < max_c - 1e-6;
@@ -745,6 +756,8 @@ fn collect_crossed_sky_rings(
                 * alt_factor
                 * 0.35
                 * prism_mult
+                * params.ring_energy_multiplier
+                * params.global_energy_multiplier
                 * zone_mult
                 * params.combo_multiplier
                 * params.prestige_energy_multiplier

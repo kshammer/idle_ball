@@ -305,6 +305,14 @@ func _run_tests() -> void:
 		return
 	store_win.set_bulk_mode(1)
 
+	store_win.set_tab("lab")
+	if not _assert_true(store_win.get_active_tab() == "lab", "Expected active tab == 'lab'"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_research_count() == 10, "Expected 10 real-time research cards inside LAB tab"):
+		main.queue_free()
+		return
+
 	store_win.set_tab("prestige")
 	if not _assert_true(store_win.get_active_tab() == "prestige", "Expected active tab == 'prestige' after set_tab('prestige')"):
 		main.queue_free()

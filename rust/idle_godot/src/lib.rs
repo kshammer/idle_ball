@@ -1,9 +1,9 @@
 use godot::prelude::*;
 use idle_core::{
     BulkMode, ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView,
-    PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, RingCollectEvent, Simulation,
-    SkyRingView, UpgradeId, UpgradeView, ZoneUnlockEvent, format_altitude, format_number,
-    format_rate,
+    PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, ResearchCompleteEvent,
+    ResearchId, ResearchView, RingCollectEvent, Simulation, SkyRingView, UpgradeId, UpgradeView,
+    ZoneUnlockEvent, format_altitude, format_duration_secs, format_number, format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -153,6 +153,10 @@ impl IdleSim {
         let prestige_progress_frac =
             (self.sim.run_best_altitude() / idle_core::PRESTIGE_MIN_ALTITUDE).clamp(0.0, 1.0);
 
+        let (cosmic_ev, cosmic_rem) = self.sim.current_cosmic_event();
+        let od_secs = self.sim.overdrive_remaining_secs();
+        let next_goal = self.sim.next_goal_text();
+
         vdict! {
             "energy" => energy,
             "energy_formatted" => format_number(energy).as_str(),
@@ -192,6 +196,18 @@ impl IdleSim {
             "stage_three_level" => i64::from(self.sim.stage_three_level()),
             "active_core_key" => self.sim.active_core().as_key(),
             "active_core_name" => self.sim.active_core().name(),
+            "cosmic_event_name" => cosmic_ev.name(),
+            "cosmic_event_effect" => cosmic_ev.short_effect(),
+            "cosmic_event_remaining_formatted" => format_duration_secs(cosmic_rem).as_str(),
+            "overdrive_remaining_secs" => od_secs,
+            "overdrive_active" => od_secs > 0.0,
+            "overdrive_formatted" => format_duration_secs(od_secs.ceil() as u64).as_str(),
+            "next_goal_text" => next_goal.as_str(),
+            "active_research_count" => self.sim.active_research_count() as i64,
+            "max_research_slots" => self.sim.max_research_slots() as i64,
+            "completed_research_count" => self.sim.completed_research_count() as i64,
+            "total_research_count" => ResearchId::ALL.len() as i64,
+            "total_playtime_secs" => self.sim.total_playtime_secs(),
             "bounce_streak" => i64::from(self.sim.bounce_streak()),
             "combo_multiplier" => self.sim.combo_multiplier(),
             "milestone_multiplier" => self.sim.milestone_energy_multiplier(),
@@ -266,6 +282,50 @@ impl IdleSim {
     #[func]
     pub fn get_sky_rings(&self) -> Array<VarDictionary> {
         self.sim.sky_rings().iter().map(sky_ring_to_dict).collect()
+    }
+
+    /// Updates wall-clock Cosmic Event and completes any finished real-time Research Lab projects.
+    #[func]
+    pub fn tick_clock(&mut self, now_unix_secs: i64) -> Array<VarDictionary> {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        self.sim
+            .tick_clock(ts)
+            .iter()
+            .map(research_complete_to_dict)
+            .collect()
+    }
+
+    /// Starts a real-time Research Lab project by key if affordable and a Lab slot is available.
+    #[func]
+    pub fn start_research(&mut self, key: GString, now_unix_secs: i64) -> bool {
+        let Some(id) = ResearchId::from_key(&key.to_string()) else {
+            return false;
+        };
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        self.sim.start_research(id, ts)
+    }
+
+    /// Returns UI snapshot dictionaries for all 10 real-time Research Lab projects.
+    #[func]
+    pub fn get_research_projects(&self, now_unix_secs: i64) -> Array<VarDictionary> {
+        let ts = u64::try_from(now_unix_secs.max(0)).unwrap_or(0);
+        self.sim
+            .research_projects(ts)
+            .iter()
+            .map(research_view_to_dict)
+            .collect()
+    }
+
+    /// Activates or extends `+50% Overdrive Energy` boost (e.g. 7200s = 2h).
+    #[func]
+    pub fn activate_overdrive(&mut self, duration_secs: f64) {
+        self.sim.activate_overdrive(duration_secs);
+    }
+
+    /// Doubles the most recently claimed offline earnings once (rewarded-ad / Cosmic Pass hook).
+    #[func]
+    pub fn claim_offline_double_bonus(&mut self) -> f64 {
+        self.sim.claim_offline_double_bonus()
     }
 
     /// Attempts to purchase one level of the permanent prestige upgrade identified by `key`.
@@ -403,6 +463,29 @@ fn milestone_to_dict(m: &MilestoneView) -> VarDictionary {
         "progress_label" => m.progress_label.as_str(),
         "progress_frac" => m.progress_frac,
         "unlocked" => m.unlocked,
+    }
+}
+
+fn research_complete_to_dict(ev: &ResearchCompleteEvent) -> VarDictionary {
+    vdict! {
+        "key" => ev.id.as_key(),
+        "name" => ev.name,
+    }
+}
+
+fn research_view_to_dict(r: &ResearchView) -> VarDictionary {
+    vdict! {
+        "key" => r.key,
+        "name" => r.name,
+        "description" => r.description,
+        "cost_energy" => r.cost_energy,
+        "cost_formatted" => r.cost_formatted.as_str(),
+        "duration_formatted" => r.duration_formatted.as_str(),
+        "remaining_secs" => r.remaining_secs as i64,
+        "remaining_formatted" => r.remaining_formatted.as_str(),
+        "progress_frac" => r.progress_frac,
+        "status" => r.status,
+        "can_start" => r.can_start,
     }
 }
 

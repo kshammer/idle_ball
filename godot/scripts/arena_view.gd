@@ -339,6 +339,15 @@ func add_milestone_unlocks(milestones: Array) -> void:
 		)
 
 
+func add_research_completions(items: Array) -> void:
+	for r in items:
+		var r_name := String(r.get("name", "")).to_upper()
+		_enqueue_toast(
+			"★ RESEARCH COMPLETE • %s" % r_name,
+			Color(0.48, 0.90, 0.94, 1.0)
+		)
+
+
 func _enqueue_toast(text: String, accent: Color) -> void:
 	var item := {
 		"text": text,

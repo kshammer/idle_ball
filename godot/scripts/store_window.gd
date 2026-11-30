@@ -5,6 +5,8 @@ signal upgrade_selected(key: String, bulk_mode: int)
 signal bulk_mode_changed(bulk_mode: int)
 signal auto_buyer_toggled(enabled: bool)
 signal flight_core_selected(core_key: String)
+signal research_requested(key: String)
+signal overdrive_requested()
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
 signal closed()
@@ -23,9 +25,11 @@ var _energy_pill_label: Label
 var _close_button: Button
 
 var _upgrades_tab_button: Button
+var _lab_tab_button: Button
 var _prestige_tab_button: Button
 var _milestones_tab_button: Button
 var _tab_upgrades_active: StyleBoxFlat
+var _tab_lab_active: StyleBoxFlat
 var _tab_prestige_active: StyleBoxFlat
 var _tab_milestones_active: StyleBoxFlat
 var _tab_inactive: StyleBoxFlat
@@ -58,6 +62,12 @@ var _prestige_btn_hover: StyleBoxFlat
 var _prestige_btn_pressed: StyleBoxFlat
 var _prestige_btn_disabled: StyleBoxFlat
 var _prestige_cards: Array[UpgradeCard] = []
+
+var _lab_pane: ScrollContainer
+var _lab_vbox: VBoxContainer
+var _lab_summary_label: Label
+var _overdrive_button: Button
+var _research_rows: Array[Dictionary] = []
 
 var _milestones_pane: ScrollContainer
 var _milestones_vbox: VBoxContainer
@@ -166,27 +176,32 @@ func _ensure_ui() -> void:
 	_close_button.pressed.connect(close_store)
 	header.add_child(_close_button)
 
-	# 3-tab bar: UPGRADES | PRESTIGE | MILESTONES
+	# 4-tab bar: UPGRADES | LAB | PRESTIGE | GOALS
 	var tab_bar := HBoxContainer.new()
 	tab_bar.name = "StoreTabBar"
-	tab_bar.add_theme_constant_override("separation", 10)
+	tab_bar.add_theme_constant_override("separation", 8)
 	root_vbox.add_child(tab_bar)
 
-	_tab_upgrades_active = _make_box_style(Color(0.10, 0.22, 0.34, 0.94), Color(0.46, 0.88, 0.94, 0.88), 14, 10, 10)
-	_tab_prestige_active = _make_box_style(Color(0.24, 0.11, 0.28, 0.94), Color(0.96, 0.78, 0.50, 0.92), 14, 10, 10)
-	_tab_milestones_active = _make_box_style(Color(0.16, 0.11, 0.32, 0.94), Color(0.76, 0.62, 0.98, 0.90), 14, 10, 10)
-	_tab_inactive = _make_box_style(Color(0.09, 0.04, 0.18, 0.76), Color(0.56, 0.36, 0.74, 0.42), 14, 10, 10)
-	_tab_prestige_alert = _make_box_style(Color(0.18, 0.09, 0.24, 0.90), Color(0.96, 0.78, 0.50, 0.88), 14, 10, 10)
+	_tab_upgrades_active = _make_box_style(Color(0.10, 0.22, 0.34, 0.94), Color(0.46, 0.88, 0.94, 0.88), 14, 8, 10)
+	_tab_lab_active = _make_box_style(Color(0.09, 0.24, 0.28, 0.94), Color(0.50, 0.92, 0.84, 0.90), 14, 8, 10)
+	_tab_prestige_active = _make_box_style(Color(0.24, 0.11, 0.28, 0.94), Color(0.96, 0.78, 0.50, 0.92), 14, 8, 10)
+	_tab_milestones_active = _make_box_style(Color(0.16, 0.11, 0.32, 0.94), Color(0.76, 0.62, 0.98, 0.90), 14, 8, 10)
+	_tab_inactive = _make_box_style(Color(0.09, 0.04, 0.18, 0.76), Color(0.56, 0.36, 0.74, 0.42), 14, 8, 10)
+	_tab_prestige_alert = _make_box_style(Color(0.18, 0.09, 0.24, 0.90), Color(0.96, 0.78, 0.50, 0.88), 14, 8, 10)
 
 	_upgrades_tab_button = _make_tab_button("UpgradesTabButton", "UPGRADES")
 	_upgrades_tab_button.pressed.connect(func() -> void: set_tab("upgrades"))
 	tab_bar.add_child(_upgrades_tab_button)
 
+	_lab_tab_button = _make_tab_button("LabTabButton", "LAB")
+	_lab_tab_button.pressed.connect(func() -> void: set_tab("lab"))
+	tab_bar.add_child(_lab_tab_button)
+
 	_prestige_tab_button = _make_tab_button("PrestigeTabButton", "PRESTIGE")
 	_prestige_tab_button.pressed.connect(func() -> void: set_tab("prestige"))
 	tab_bar.add_child(_prestige_tab_button)
 
-	_milestones_tab_button = _make_tab_button("MilestonesTabButton", "MILESTONES")
+	_milestones_tab_button = _make_tab_button("MilestonesTabButton", "GOALS")
 	_milestones_tab_button.pressed.connect(func() -> void: set_tab("milestones"))
 	tab_bar.add_child(_milestones_tab_button)
 
@@ -308,6 +323,23 @@ func _ensure_ui() -> void:
 
 	_sync_card_count(10)
 
+	# LAB pane: Overdrive Boost + 10 Real-Time Research Lab projects
+	_lab_pane = ScrollContainer.new()
+	_lab_pane.name = "LabScroll"
+	_lab_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_lab_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_lab_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lab_pane.visible = false
+	root_vbox.add_child(_lab_pane)
+
+	_lab_vbox = VBoxContainer.new()
+	_lab_vbox.name = "LabCardList"
+	_lab_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lab_vbox.add_theme_constant_override("separation", 12)
+	_lab_pane.add_child(_lab_vbox)
+
+	_lab_vbox.add_child(_build_lab_header_card())
+
 	# PRESTIGE pane: Horizon Shift Card + Permanent Starlight UpgradeCards
 	_prestige_pane = ScrollContainer.new()
 	_prestige_pane.name = "PrestigeScroll"
@@ -344,6 +376,155 @@ func _ensure_ui() -> void:
 	_milestones_vbox.add_child(_build_milestone_summary_banner())
 	_refresh_bulk_styles()
 	_refresh_tab_styles()
+
+
+func _build_lab_header_card() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "LabHeaderCard"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.09, 0.16, 0.24, 0.92),
+		Color(0.50, 0.90, 0.86, 0.72),
+		18,
+		20,
+		14
+	))
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	panel.add_child(vbox)
+
+	_lab_summary_label = Label.new()
+	_lab_summary_label.name = "LabSummaryLabel"
+	_lab_summary_label.text = "RESEARCH LAB  •  SLOTS 0 / 1  •  0 / 10 DONE"
+	_lab_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lab_summary_label.add_theme_font_size_override("font_size", 18)
+	_lab_summary_label.add_theme_color_override("font_color", Color(0.84, 0.98, 0.96, 0.96))
+	vbox.add_child(_lab_summary_label)
+
+	var desc := Label.new()
+	desc.text = "Projects run in real wall-clock time — even while the game is closed!"
+	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_font_size_override("font_size", 16)
+	desc.add_theme_color_override("font_color", Color(0.76, 0.86, 0.94, 0.86))
+	vbox.add_child(desc)
+
+	_overdrive_button = Button.new()
+	_overdrive_button.name = "OverdriveButton"
+	_overdrive_button.text = "⚡ ACTIVATE +2h OVERDRIVE (+50% ENERGY)"
+	_overdrive_button.custom_minimum_size = Vector2(0, 50)
+	_overdrive_button.focus_mode = Control.FOCUS_NONE
+	_overdrive_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_overdrive_button.add_theme_font_size_override("font_size", 18)
+	_overdrive_button.add_theme_stylebox_override("normal", _make_box_style(Color(0.28, 0.12, 0.34, 0.95), Color(0.96, 0.78, 0.50, 0.92), 14, 14, 8))
+	_overdrive_button.add_theme_stylebox_override("hover", _make_box_style(Color(0.38, 0.16, 0.44, 0.98), Color(0.98, 0.86, 0.62, 0.98), 14, 14, 8))
+	_overdrive_button.add_theme_stylebox_override("pressed", _make_box_style(Color(0.22, 0.09, 0.28, 1.0), Color(0.90, 0.48, 0.76, 0.92), 14, 14, 8))
+	_overdrive_button.add_theme_color_override("font_color", Color(0.99, 0.94, 0.80, 1.0))
+	_overdrive_button.pressed.connect(func() -> void: overdrive_requested.emit())
+	vbox.add_child(_overdrive_button)
+
+	return panel
+
+
+func _sync_research_rows(target_count: int) -> void:
+	while _research_rows.size() < target_count:
+		var panel := PanelContainer.new()
+		panel.name = "ResearchCard%d" % _research_rows.size()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style := _make_box_style(
+			Color(0.10, 0.05, 0.20, 0.86),
+			Color(0.46, 0.28, 0.64, 0.50),
+			16,
+			18,
+			12
+		)
+		panel.add_theme_stylebox_override("panel", style)
+
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 14)
+		panel.add_child(hbox)
+
+		var left := VBoxContainer.new()
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left.add_theme_constant_override("separation", 5)
+		hbox.add_child(left)
+
+		var title_row := HBoxContainer.new()
+		title_row.add_theme_constant_override("separation", 8)
+		left.add_child(title_row)
+
+		var name_lbl := Label.new()
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.add_theme_font_size_override("font_size", 21)
+		title_row.add_child(name_lbl)
+
+		var time_lbl := Label.new()
+		time_lbl.add_theme_font_size_override("font_size", 16)
+		time_lbl.add_theme_color_override("font_color", Color(0.56, 0.92, 0.88, 0.94))
+		title_row.add_child(time_lbl)
+
+		var desc_lbl := Label.new()
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.add_theme_font_size_override("font_size", 16)
+		desc_lbl.add_theme_color_override("font_color", Color(0.82, 0.74, 0.92, 0.86))
+		left.add_child(desc_lbl)
+
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(0, 7)
+		bar.show_percentage = false
+		bar.min_value = 0.0
+		bar.max_value = 1.0
+		var bar_bg := StyleBoxFlat.new()
+		bar_bg.bg_color = Color(0.14, 0.07, 0.24, 0.90)
+		bar_bg.set_corner_radius_all(4)
+		var bar_fill := StyleBoxFlat.new()
+		bar_fill.bg_color = Color(0.48, 0.92, 0.86, 0.92)
+		bar_fill.set_corner_radius_all(4)
+		bar.add_theme_stylebox_override("background", bar_bg)
+		bar.add_theme_stylebox_override("fill", bar_fill)
+		left.add_child(bar)
+
+		var btn := Button.new()
+		btn.name = "ResearchActionButton"
+		btn.custom_minimum_size = Vector2(158, 66)
+		btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+		btn.add_theme_font_size_override("font_size", 18)
+		var btn_norm := _make_box_style(Color(0.08, 0.24, 0.30, 0.95), Color(0.48, 0.90, 0.86, 0.92), 14, 10, 6)
+		var btn_dis := _make_box_style(Color(0.10, 0.05, 0.19, 0.78), Color(0.40, 0.24, 0.56, 0.46), 14, 10, 6)
+		btn.add_theme_stylebox_override("normal", btn_norm)
+		btn.add_theme_stylebox_override("hover", btn_norm)
+		btn.add_theme_stylebox_override("pressed", btn_norm)
+		btn.add_theme_stylebox_override("disabled", btn_dis)
+		btn.add_theme_color_override("font_color", Color(0.94, 0.99, 0.99, 1.0))
+		btn.add_theme_color_override("font_disabled_color", Color(0.72, 0.64, 0.84, 0.80))
+		var row_idx := _research_rows.size()
+		btn.pressed.connect(func() -> void: _on_research_row_pressed(row_idx))
+		hbox.add_child(btn)
+
+		_lab_vbox.add_child(panel)
+		_research_rows.append({
+			"key": "",
+			"panel": panel,
+			"style": style,
+			"name_lbl": name_lbl,
+			"time_lbl": time_lbl,
+			"desc_lbl": desc_lbl,
+			"bar": bar,
+			"bar_fill": bar_fill,
+			"btn": btn,
+		})
+	while _research_rows.size() > target_count:
+		var removed: Dictionary = _research_rows.pop_back()
+		(removed["panel"] as Control).queue_free()
+
+
+func _on_research_row_pressed(row_idx: int) -> void:
+	if row_idx >= 0 and row_idx < _research_rows.size():
+		var key := String(_research_rows[row_idx].get("key", ""))
+		if not key.is_empty():
+			research_requested.emit(key)
 
 
 func _build_milestone_summary_banner() -> PanelContainer:
@@ -679,9 +860,10 @@ func _on_core_selected(core_key: String) -> void:
 
 func set_tab(tab_name: String) -> void:
 	_ensure_ui()
-	var normalized := tab_name if (tab_name == "prestige" or tab_name == "milestones") else "upgrades"
+	var normalized := tab_name if (tab_name == "lab" or tab_name == "prestige" or tab_name == "milestones") else "upgrades"
 	_active_tab = normalized
 	_upgrades_section.visible = (_active_tab == "upgrades")
+	_lab_pane.visible = (_active_tab == "lab")
 	_prestige_pane.visible = (_active_tab == "prestige")
 	_milestones_pane.visible = (_active_tab == "milestones")
 	_refresh_tab_styles()
@@ -696,6 +878,7 @@ func _refresh_tab_styles() -> void:
 	if not _ui_built:
 		return
 	var is_up := (_active_tab == "upgrades")
+	var is_lab := (_active_tab == "lab")
 	var is_pr := (_active_tab == "prestige")
 	var is_ms := (_active_tab == "milestones")
 
@@ -703,6 +886,11 @@ func _refresh_tab_styles() -> void:
 	_upgrades_tab_button.add_theme_stylebox_override("hover", _tab_upgrades_active)
 	_upgrades_tab_button.add_theme_stylebox_override("pressed", _tab_upgrades_active)
 	_upgrades_tab_button.add_theme_color_override("font_color", Color(0.92, 0.99, 1.0, 1.0) if is_up else Color(0.76, 0.70, 0.88, 0.84))
+
+	_lab_tab_button.add_theme_stylebox_override("normal", _tab_lab_active if is_lab else _tab_inactive)
+	_lab_tab_button.add_theme_stylebox_override("hover", _tab_lab_active)
+	_lab_tab_button.add_theme_stylebox_override("pressed", _tab_lab_active)
+	_lab_tab_button.add_theme_color_override("font_color", Color(0.90, 1.0, 0.98, 1.0) if is_lab else Color(0.76, 0.70, 0.88, 0.84))
 
 	_prestige_tab_button.text = "PRESTIGE ★" if _prestige_highlight else "PRESTIGE"
 	var p_normal := _tab_prestige_active if is_pr else (_tab_prestige_alert if _prestige_highlight else _tab_inactive)
@@ -739,7 +927,8 @@ func update_store(
 	hud: Dictionary,
 	upgrades: Array,
 	prestige_upgrades: Array = [],
-	milestones: Array = []
+	milestones: Array = [],
+	research_projects: Array = []
 ) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
@@ -832,6 +1021,63 @@ func update_store(
 				bar_fill.bg_color = Color(0.46, 0.86, 0.92, 0.88)
 
 
+	var active_res := int(hud.get("active_research_count", 0))
+	var max_slots := int(hud.get("max_research_slots", 1))
+	var done_res := int(hud.get("completed_research_count", 0))
+	var total_res := int(hud.get("total_research_count", 10))
+	_lab_summary_label.text = "RESEARCH LAB  •  SLOTS %d / %d  •  %d / %d DONE" % [active_res, max_slots, done_res, total_res]
+
+	if bool(hud.get("overdrive_active", false)):
+		_overdrive_button.text = "⚡ OVERDRIVE +50%% ACTIVE (%s)  •  +2h" % String(hud.get("overdrive_formatted", ""))
+	else:
+		_overdrive_button.text = "⚡ ACTIVATE +2h OVERDRIVE (+50% ENERGY)"
+
+	if not research_projects.is_empty():
+		_sync_research_rows(research_projects.size())
+		for i in range(research_projects.size()):
+			var r: Dictionary = research_projects[i]
+			var row: Dictionary = _research_rows[i]
+			row["key"] = String(r.get("key", ""))
+			var status := String(r.get("status", "locked"))
+			var style: StyleBoxFlat = row["style"]
+			var name_lbl: Label = row["name_lbl"]
+			var time_lbl: Label = row["time_lbl"]
+			var desc_lbl: Label = row["desc_lbl"]
+			var bar: ProgressBar = row["bar"]
+			var bar_fill: StyleBoxFlat = row["bar_fill"]
+			var btn: Button = row["btn"]
+
+			name_lbl.text = ("★ " if status == "completed" else "") + String(r.get("name", ""))
+			desc_lbl.text = String(r.get("description", ""))
+			bar.value = clampf(float(r.get("progress_frac", 0.0)), 0.0, 1.0)
+
+			if status == "completed":
+				time_lbl.text = "COMPLETE"
+				btn.text = "DONE"
+				btn.disabled = true
+				style.bg_color = Color(0.12, 0.10, 0.24, 0.90)
+				style.border_color = Color(0.96, 0.78, 0.50, 0.78)
+				name_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.62, 1.0))
+				bar_fill.bg_color = Color(0.96, 0.78, 0.50, 0.92)
+			elif status == "in_progress":
+				time_lbl.text = "LEFT: %s" % String(r.get("remaining_formatted", ""))
+				btn.text = "ACTIVE"
+				btn.disabled = true
+				style.bg_color = Color(0.09, 0.17, 0.25, 0.94)
+				style.border_color = Color(0.48, 0.92, 0.86, 0.88)
+				name_lbl.add_theme_color_override("font_color", Color(0.88, 0.99, 0.98, 1.0))
+				bar_fill.bg_color = Color(0.48, 0.92, 0.86, 0.92)
+			else:
+				time_lbl.text = String(r.get("duration_formatted", ""))
+				btn.text = "START\n%s ⚡" % String(r.get("cost_formatted", "0"))
+				btn.disabled = not bool(r.get("can_start", false))
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not btn.disabled else Control.CURSOR_ARROW
+				style.bg_color = Color(0.11, 0.06, 0.22, 0.88) if not btn.disabled else Color(0.10, 0.05, 0.19, 0.78)
+				style.border_color = Color(0.48, 0.90, 0.86, 0.74) if not btn.disabled else Color(0.46, 0.28, 0.64, 0.44)
+				name_lbl.add_theme_color_override("font_color", Color(0.94, 0.92, 1.0, 0.96))
+				bar_fill.bg_color = Color(0.46, 0.86, 0.92, 0.86)
+
+
 func get_cards() -> Array[UpgradeCard]:
 	_ensure_ui()
 	return _cards
@@ -845,6 +1091,11 @@ func get_prestige_cards() -> Array[UpgradeCard]:
 func get_milestone_count() -> int:
 	_ensure_ui()
 	return _milestone_rows.size()
+
+
+func get_research_count() -> int:
+	_ensure_ui()
+	return _research_rows.size()
 
 
 func get_prestige_button() -> Button:
