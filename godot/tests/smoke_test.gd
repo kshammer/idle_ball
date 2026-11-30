@@ -76,6 +76,12 @@ func _run_tests() -> void:
 	if not _assert_true(sim.get_flight_cores().size() == 3, "Expected 3 swappable Flight Cores"):
 		sim.free()
 		return
+	if not _assert_true(sim.get_void_relics().size() == 4, "Expected 4 Void Relics"):
+		sim.free()
+		return
+	if not _assert_true(sim.get_challenges().size() == 6, "Expected 6 Cosmic Challenges"):
+		sim.free()
+		return
 
 	# Step 90 frames without tapping -> assert energy == 0.0 and altitude == 0.0
 	for _i in range(90):
@@ -257,6 +263,41 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
+	# 5b. Verify Milestone 7: Cosmic Fold (1Mm+), Echo Orb Void Relic, Challenge start/exit & Astral Beacon
+	var m7_save := '{"version":5,"chamber_mode":"SkyClimb","energy":1e15,"total_energy":1e15,"total_bounces":50,"best_altitude":2000000.0,"run_best_altitude":2000000.0,"run_total_energy":1e15,"trampoline":5,"tap_thrust":8,"pulse_charge":5,"impact_value":6,"auto_pulse":4,"booster_rocket":4,"stage_two_booster":2,"orbital_drones":3,"kinetic_capacitor":2,"stage_three_warp":2,"starlight_shards":10,"prestige_count":2,"warp_thrust":1,"starlight_yield":1,"hyper_core":0,"meteor_mastery":1,"auto_buyer":0,"ring_resonance":1,"auto_buyer_enabled":false,"active_core":"Pulse","perfect_bounces_total":5,"total_rings_collected":25,"best_streak":10,"best_meteor_mult":2.0,"unlocked_milestones":[],"last_saved_unix_secs":1700000000,"last_eps_snapshot":1e9}'
+	if not _assert_true(sim.load_json(m7_save), "Expected load_json(m7_save) to succeed"):
+		sim.free()
+		return
+	if not _assert_true(bool(sim.get_hud_snapshot().get("can_cosmic_fold", false)), "Expected can_cosmic_fold == true at 2Mm"):
+		sim.free()
+		return
+	if not _assert_true(sim.build_astral_beacon_stage(), "Expected Stage 1 Astral Beacon build to succeed at 1e15 Energy"):
+		sim.free()
+		return
+	if not _assert_true(int(sim.get_hud_snapshot().get("astral_beacon_stage", 0)) == 1, "Expected astral_beacon_stage == 1"):
+		sim.free()
+		return
+	var earned_prisms: int = sim.trigger_cosmic_fold()
+	if not _assert_true(earned_prisms >= 1, "Expected trigger_cosmic_fold() to award >= 1 Void Prism"):
+		sim.free()
+		return
+	if not _assert_true(sim.buy_void_relic("echo_orb"), "Expected to afford and buy 'echo_orb' Void Relic"):
+		sim.free()
+		return
+	if not _assert_true(int(sim.get_hud_snapshot().get("echo_orb_level", 0)) == 1, "Expected echo_orb_level == 1"):
+		sim.free()
+		return
+	if not _assert_true(sim.start_challenge("single_charge"), "Expected start_challenge('single_charge') to succeed"):
+		sim.free()
+		return
+	if not _assert_true(int(sim.get_hud_snapshot().get("max_charge", 0)) == 1, "Expected SingleCharge challenge to lock max_charge == 1"):
+		sim.free()
+		return
+	sim.exit_challenge()
+	if not _assert_true(String(sim.get_hud_snapshot().get("active_challenge_key", "x")) == "", "Expected exit_challenge() to clear active challenge"):
+		sim.free()
+		return
+
 	sim.free()
 
 	# 6. Instantiate res://scenes/main.tscn, test Store tabs, Prestige UI, playfield tap, and close
@@ -320,12 +361,21 @@ func _run_tests() -> void:
 	if not _assert_true(store_win.get_prestige_cards().size() == 6, "Expected 6 prestige cards inside StoreWindow"):
 		main.queue_free()
 		return
-	if not _assert_true(store_win.get_prestige_button() != null, "Expected PrestigeButton inside StoreWindow"):
+	if not _assert_true(store_win.get_void_relic_cards().size() == 4, "Expected 4 void relic cards inside StoreWindow"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_prestige_button() != null and store_win.get_cosmic_fold_button() != null, "Expected PrestigeButton and CosmicFoldButton inside StoreWindow"):
 		main.queue_free()
 		return
 
 	store_win.set_tab("milestones")
 	if not _assert_true(store_win.get_active_tab() == "milestones", "Expected active tab == 'milestones'"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_challenge_count() == 6, "Expected 6 challenge rows inside GOALS tab"):
+		main.queue_free()
+		return
+	if not _assert_true(store_win.get_beacon_button() != null, "Expected AstralBeaconButton inside GOALS tab"):
 		main.queue_free()
 		return
 	if not _assert_true(store_win.get_milestone_count() == 10, "Expected 10 milestone cards inside StoreWindow"):

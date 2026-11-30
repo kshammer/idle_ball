@@ -1,6 +1,7 @@
 //! Pure-Rust simulation engine for Cosmic Pulse (zero Godot dependencies).
 
 pub mod economy;
+pub mod endgame;
 pub mod format;
 pub mod physics;
 pub mod research;
@@ -11,6 +12,11 @@ pub use economy::{
     OFFLINE_MAX_SECS, OFFLINE_MIN_SECS, OfflineReport, PRESTIGE_MIN_ALTITUDE, PrestigeUpgradeId,
     PrestigeUpgradeView, SKY_ZONES, STAGE_THREE_TRIGGER_ALTITUDE, STAGE_TWO_TRIGGER_ALTITUDE,
     SkyZone, UpgradeId, UpgradeView, next_sky_zone, sky_zone_for_altitude,
+};
+pub use endgame::{
+    ASTRAL_BEACON_FINAL_ALTITUDE, ASTRAL_BEACON_MAX_STAGE, COSMIC_FOLD_MIN_ALTITUDE,
+    ChallengeCompleteEvent, ChallengeId, ChallengeView, VoidRelicId, VoidRelicView,
+    astral_beacon_stage_cost, astral_beacon_stage_name,
 };
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
@@ -29,6 +35,7 @@ pub use save::{SAVE_VERSION, SaveData};
 use std::collections::HashSet;
 
 use economy::{PrestigeUpgradeState, RollingEps, UpgradeState};
+use endgame::VoidRelicState;
 use physics::{
     SkyClimbParams, SkyClimbRuntime, TrampolineContactState, release_trampoline_contact,
     step_sky_climb,
@@ -65,6 +72,12 @@ pub struct Simulation {
     unlocked_milestones: HashSet<MilestoneId>,
     completed_research: HashSet<ResearchId>,
     active_research: Vec<ActiveResearch>,
+    void_prisms: u64,
+    cosmic_fold_count: u32,
+    void_relics: VoidRelicState,
+    active_challenge: Option<ChallengeId>,
+    completed_challenges: HashSet<ChallengeId>,
+    astral_beacon_stage: u32,
     current_cosmic_event: CosmicEventId,
     cosmic_event_remaining_secs: u64,
     overdrive_remaining_secs: f64,
@@ -123,6 +136,12 @@ impl Simulation {
             unlocked_milestones: HashSet::new(),
             completed_research: HashSet::new(),
             active_research: Vec::new(),
+            void_prisms: 0,
+            cosmic_fold_count: 0,
+            void_relics: VoidRelicState::default(),
+            active_challenge: None,
+            completed_challenges: HashSet::new(),
+            astral_beacon_stage: 0,
             current_cosmic_event: CosmicEventId::SolarWind,
             cosmic_event_remaining_secs: COSMIC_EVENT_WINDOW_SECS,
             overdrive_remaining_secs: 0.0,
@@ -194,22 +213,43 @@ impl Simulation {
         } else {
             1.0
         };
+        let rockets_allowed = self.active_challenge != Some(ChallengeId::PureElastic);
+        let trampoline_allowed = self.active_challenge != Some(ChallengeId::FreefallSprint);
+        let gravity_mult = self
+            .active_challenge
+            .map_or(1.0, ChallengeId::gravity_multiplier);
         let params = SkyClimbParams {
-            trampoline_level: self.upgrades.trampoline,
+            trampoline_level: if trampoline_allowed {
+                self.upgrades.trampoline
+            } else {
+                0
+            },
             trampoline_retention: self.upgrades.trampoline_retention(),
             trampoline_multiplier: self.upgrades.trampoline_multiplier(),
             impact_base_value: self.upgrades.impact_base_value(),
-            booster_rocket_level: self.upgrades.booster_rocket,
+            booster_rocket_level: if rockets_allowed {
+                self.upgrades.booster_rocket
+            } else {
+                0
+            },
             rocket_accel: self.upgrades.rocket_accel(warp_mult, self.active_core),
             rocket_burn_duration: self.upgrades.rocket_burn_duration() as f32,
-            stage_two_level: self.upgrades.stage_two_booster,
+            stage_two_level: if rockets_allowed {
+                self.upgrades.stage_two_booster
+            } else {
+                0
+            },
             stage_two_accel: self
                 .upgrades
                 .stage_two_accel(warp_mult * warp_stage_mult, self.active_core),
             stage_two_burn_duration: self.upgrades.stage_two_burn_duration() as f32,
             kinetic_capacitor_boost: (self.upgrades.kinetic_capacitor_boost() * cap_research_mult)
                 .min(0.85),
-            stage_three_level: self.upgrades.stage_three_warp,
+            stage_three_level: if rockets_allowed {
+                self.upgrades.stage_three_warp
+            } else {
+                0
+            },
             stage_three_accel: self
                 .upgrades
                 .stage_three_accel(warp_mult * warp_stage_mult, self.active_core),
@@ -220,6 +260,7 @@ impl Simulation {
             ring_energy_multiplier: self.ring_energy_multiplier(),
             landing_energy_multiplier: self.harmonic_research_mult(),
             global_energy_multiplier: self.global_energy_multiplier(),
+            gravity_multiplier: gravity_mult,
             core_meteor_bonus_mult: self.active_core.meteor_bonus_mult()
                 * cap_research_mult
                 * self.current_cosmic_event.meteor_mult(),
@@ -273,17 +314,35 @@ impl Simulation {
 
         let mut auto_bought = Vec::new();
         if self.prestige_upgrades.auto_buyer >= 1 && self.auto_buyer_enabled {
+            let cost_mult = self.upgrade_cost_multiplier();
+            let eff_energy = self.energy / cost_mult;
             self.auto_buyer_cooldown = (self.auto_buyer_cooldown - dt as f64).max(0.0);
             if self.auto_buyer_cooldown <= 0.0
                 && let Some(cheapest) = UpgradeId::ALL
                     .iter()
                     .copied()
-                    .filter(|&id| self.upgrades.can_afford(id, self.energy))
+                    .filter(|&id| self.upgrades.can_afford(id, eff_energy))
                     .min_by(|&a, &b| self.upgrades.cost(a).total_cmp(&self.upgrades.cost(b)))
                 && self.buy_upgrade_bulk(cheapest, BulkMode::One) > 0
             {
                 auto_bought.push(cheapest);
                 self.auto_buyer_cooldown = AUTO_BUYER_INTERVAL_SEC;
+            }
+        }
+
+        let mut challenges_completed = Vec::new();
+        if let Some(ch) = self.active_challenge
+            && self.run_best_altitude >= ch.target_altitude()
+        {
+            self.active_challenge = None;
+            self.orb.max_charge = self.effective_max_charge();
+            self.orb.charge = self.orb.charge.min(self.orb.max_charge as f64);
+            if self.completed_challenges.insert(ch) {
+                challenges_completed.push(ChallengeCompleteEvent {
+                    id: ch,
+                    name: ch.name(),
+                    bonus_pct: (ch.energy_bonus() * 100.0).round() as u32,
+                });
             }
         }
 
@@ -296,6 +355,7 @@ impl Simulation {
             zone_unlocks: phys.zone_unlocks,
             rings: phys.rings,
             milestones,
+            challenges_completed,
             auto_bought,
             rocket_ignited: phys.rocket_ignited,
             stage_two_ignited: phys.stage_two_ignited,
@@ -320,9 +380,7 @@ impl Simulation {
         }
         let old_max = self.orb.max_charge;
         self.active_core = core;
-        let new_max = self
-            .upgrades
-            .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
+        let new_max = self.effective_max_charge();
         self.orb.max_charge = new_max;
         if new_max > old_max {
             self.orb.charge = (self.orb.charge + (new_max - old_max) as f64).min(new_max as f64);
@@ -341,9 +399,18 @@ impl Simulation {
             && (self.trampoline_contact.is_active() || self.perfect_grace_remaining > 0.0)
     }
 
+    fn effective_max_charge(&self) -> u32 {
+        if self.active_challenge == Some(ChallengeId::SingleCharge) {
+            1
+        } else {
+            self.upgrades
+                .max_charge(self.prestige_upgrades.hyper_core, self.active_core)
+        }
+    }
+
     /// Spends 1 Charge to boost the orb upward and award immediate pulse energy.
     pub fn tap(&mut self) -> PulseEvent {
-        if self.orb.charge < 1.0 {
+        if self.active_challenge == Some(ChallengeId::AfkAscent) || self.orb.charge < 1.0 {
             return PulseEvent {
                 altitude: self.orb.altitude,
                 energy_gained: 0.0,
@@ -416,6 +483,7 @@ impl Simulation {
         }
 
         if self.upgrades.booster_rocket >= 1
+            && self.active_challenge != Some(ChallengeId::PureElastic)
             && self.orb.altitude <= 0.01
             && self.orb.rocket_burn_remaining <= 0.0
         {
@@ -458,10 +526,18 @@ impl Simulation {
         self.buy_upgrade_bulk(id, BulkMode::One) > 0
     }
 
+    fn upgrade_cost_multiplier(&self) -> f64 {
+        self.active_challenge
+            .map_or(1.0, ChallengeId::cost_multiplier)
+    }
+
     /// Attempts to purchase multiple levels of `id` according to `mode`, returning levels purchased.
     pub fn buy_upgrade_bulk(&mut self, id: UpgradeId, mode: BulkMode) -> u32 {
-        let (count, cost, can_afford) = self.upgrades.bulk_quote(id, self.energy, mode);
-        if !can_afford || count == 0 {
+        let cost_mult = self.upgrade_cost_multiplier();
+        let (count, base_cost, can_afford) =
+            self.upgrades.bulk_quote(id, self.energy / cost_mult, mode);
+        let cost = base_cost * cost_mult;
+        if !can_afford || count == 0 || self.energy + 1e-9 < cost {
             return 0;
         }
         let old_level = self.upgrades.level(id);
@@ -476,9 +552,7 @@ impl Simulation {
                 }
             }
             UpgradeId::PulseCharge => {
-                self.orb.max_charge = self
-                    .upgrades
-                    .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
+                self.orb.max_charge = self.effective_max_charge();
                 self.orb.charge = (self.orb.charge + count as f64).min(self.orb.max_charge as f64);
             }
             UpgradeId::TapThrust
@@ -572,13 +646,223 @@ impl Simulation {
             ..OrbState::default()
         };
 
-        if self.prestige_upgrades.meteor_mastery >= 1 {
+        if self.prestige_upgrades.meteor_mastery >= 1 || self.void_relics.astral_headstart >= 1 {
             self.upgrades.trampoline = 1;
         }
+        if self.void_relics.astral_headstart >= 1 {
+            self.upgrades.auto_pulse = 1;
+            self.upgrades.booster_rocket = 1;
+        }
+        self.orb.max_charge = self.effective_max_charge();
+        self.orb.charge = self.orb.max_charge as f64;
 
         self.evaluate_milestones();
 
         shards
+    }
+
+    /// Returns whether the player has reached `1Mm` for a 2nd-layer Cosmic Fold prestige.
+    pub fn can_cosmic_fold(&self) -> bool {
+        self.orb.best_altitude >= COSMIC_FOLD_MIN_ALTITUDE
+            || self.run_best_altitude >= COSMIC_FOLD_MIN_ALTITUDE
+    }
+
+    /// Void Prisms that would be awarded by performing a Cosmic Fold right now.
+    pub fn pending_void_prisms(&self) -> u64 {
+        let best = self.orb.best_altitude.max(self.run_best_altitude);
+        if best < COSMIC_FOLD_MIN_ALTITUDE {
+            0
+        } else {
+            ((best / 500_000.0).powf(0.50) * (1.0 + self.prestige_count as f64 * 0.25))
+                .floor()
+                .max(1.0) as u64
+        }
+    }
+
+    /// Performs a 2nd-layer Cosmic Fold prestige, awarding Void Prisms and resetting runs & Starlight Shards.
+    pub fn cosmic_fold(&mut self) -> u64 {
+        if !self.can_cosmic_fold() {
+            return 0;
+        }
+        let prisms = self.pending_void_prisms();
+        self.void_prisms = self.void_prisms.saturating_add(prisms);
+        self.cosmic_fold_count = self.cosmic_fold_count.saturating_add(1);
+
+        self.energy = 0.0;
+        self.run_total_energy = 0.0;
+        self.total_bounces = 0;
+        self.run_best_altitude = 0.0;
+        self.starlight_shards = 0;
+        self.prestige_count = 0;
+        self.upgrades = UpgradeState::default();
+        self.prestige_upgrades = PrestigeUpgradeState::default();
+        self.active_challenge = None;
+        self.eps = RollingEps::default();
+        self.arc_gravity = GRAVITY;
+        self.trampoline_contact = TrampolineContactState::default();
+        self.perfect_grace_remaining = 0.0;
+        self.bounce_streak = 0;
+        self.trampoline_flex = 0.0;
+        self.trampoline_flex_vel = 0.0;
+        self.peak_emitted_this_arc = false;
+        self.arc_beat_record = false;
+        self.stage_two_fired_this_arc = false;
+        self.stage_three_fired_this_arc = false;
+        self.collected_rings.fill(false);
+        self.rings_collected_this_arc = 0;
+        self.peak_meteor_intensity = 0.0;
+
+        if self.void_relics.astral_headstart >= 1 {
+            self.upgrades.trampoline = 1;
+            self.upgrades.auto_pulse = 1;
+            self.upgrades.booster_rocket = 1;
+        }
+
+        let preserved_best = self.orb.best_altitude;
+        let max_charge = self.effective_max_charge();
+        self.orb = OrbState {
+            max_charge,
+            charge: max_charge as f64,
+            best_altitude: preserved_best,
+            ..OrbState::default()
+        };
+        prisms
+    }
+
+    pub fn void_prisms(&self) -> u64 {
+        self.void_prisms
+    }
+
+    pub fn cosmic_fold_count(&self) -> u32 {
+        self.cosmic_fold_count
+    }
+
+    pub fn echo_orb_level(&self) -> u32 {
+        self.void_relics.echo_orb
+    }
+
+    pub fn void_relics(&self) -> Vec<VoidRelicView> {
+        VoidRelicId::ALL
+            .iter()
+            .map(|&id| self.void_relics.view(id, self.void_prisms))
+            .collect()
+    }
+
+    pub fn buy_void_relic(&mut self, id: VoidRelicId) -> bool {
+        if !self.void_relics.can_afford(id, self.void_prisms) {
+            return false;
+        }
+        let cost = self.void_relics.cost_prisms(id);
+        self.void_prisms -= cost;
+        self.void_relics.increment(id);
+        if id == VoidRelicId::AstralHeadstart {
+            self.upgrades.trampoline = self.upgrades.trampoline.max(1);
+            self.upgrades.auto_pulse = self.upgrades.auto_pulse.max(1);
+            self.upgrades.booster_rocket = self.upgrades.booster_rocket.max(1);
+        }
+        true
+    }
+
+    /// Starts a Cosmic Challenge (resets current run while keeping Shards, Relics, Milestones & Research).
+    pub fn start_challenge(&mut self, id: ChallengeId) {
+        self.active_challenge = Some(id);
+        self.energy = 0.0;
+        self.run_total_energy = 0.0;
+        self.run_best_altitude = 0.0;
+        self.upgrades = UpgradeState::default();
+        self.eps = RollingEps::default();
+        self.arc_gravity = GRAVITY;
+        self.trampoline_contact = TrampolineContactState::default();
+        self.bounce_streak = 0;
+        self.collected_rings.fill(false);
+        self.rings_collected_this_arc = 0;
+        if id == ChallengeId::AfkAscent {
+            // Give Trampoline + Auto-Thruster starter kit so AFK Ascent is immediately playable!
+            self.upgrades.trampoline = 1;
+            self.upgrades.auto_pulse = 1;
+        } else if self.prestige_upgrades.meteor_mastery >= 1 && id != ChallengeId::FreefallSprint {
+            self.upgrades.trampoline = 1;
+        }
+        let preserved_best = self.orb.best_altitude;
+        let max_charge = self.effective_max_charge();
+        self.orb = OrbState {
+            max_charge,
+            charge: max_charge as f64,
+            best_altitude: preserved_best,
+            ..OrbState::default()
+        };
+    }
+
+    pub fn exit_challenge(&mut self) {
+        self.active_challenge = None;
+        self.orb.max_charge = self.effective_max_charge();
+        self.orb.charge = self.orb.charge.min(self.orb.max_charge as f64);
+    }
+
+    pub fn active_challenge(&self) -> Option<ChallengeId> {
+        self.active_challenge
+    }
+
+    pub fn challenges(&self) -> Vec<ChallengeView> {
+        ChallengeId::ALL
+            .iter()
+            .map(|&id| {
+                ChallengeView::build(
+                    id,
+                    self.completed_challenges.contains(&id),
+                    self.active_challenge == Some(id),
+                )
+            })
+            .collect()
+    }
+
+    pub fn completed_challenge_count(&self) -> usize {
+        self.completed_challenges.len()
+    }
+
+    pub fn challenge_energy_multiplier(&self) -> f64 {
+        let sum: f64 = self
+            .completed_challenges
+            .iter()
+            .map(|c| c.energy_bonus())
+            .sum();
+        1.0 + sum
+    }
+
+    /// Current completed stage (`0..=5`) of the Astral Beacon endgame finale monument.
+    pub fn astral_beacon_stage(&self) -> u32 {
+        self.astral_beacon_stage
+    }
+
+    pub fn astral_beacon_complete(&self) -> bool {
+        self.astral_beacon_stage >= ASTRAL_BEACON_MAX_STAGE
+    }
+
+    pub fn astral_beacon_multiplier(&self) -> f64 {
+        1.0 + 0.50 * (self.astral_beacon_stage as f64)
+    }
+
+    pub fn can_build_astral_beacon(&self) -> bool {
+        if self.astral_beacon_stage >= ASTRAL_BEACON_MAX_STAGE {
+            return false;
+        }
+        let cost = astral_beacon_stage_cost(self.astral_beacon_stage);
+        let alt_ok = if self.astral_beacon_stage == ASTRAL_BEACON_MAX_STAGE - 1 {
+            self.orb.best_altitude >= ASTRAL_BEACON_FINAL_ALTITUDE
+        } else {
+            true
+        };
+        alt_ok && self.energy.is_finite() && self.energy >= cost
+    }
+
+    pub fn build_astral_beacon_stage(&mut self) -> bool {
+        if !self.can_build_astral_beacon() {
+            return false;
+        }
+        let cost = astral_beacon_stage_cost(self.astral_beacon_stage);
+        self.energy = (self.energy - cost).max(0.0);
+        self.astral_beacon_stage = (self.astral_beacon_stage + 1).min(ASTRAL_BEACON_MAX_STAGE);
+        true
     }
 
     /// Returns UI snapshots for all permanent prestige upgrades in canonical order.
@@ -602,9 +886,7 @@ impl Simulation {
 
         match id {
             PrestigeUpgradeId::HyperCore => {
-                self.orb.max_charge = self
-                    .upgrades
-                    .max_charge(self.prestige_upgrades.hyper_core, self.active_core);
+                self.orb.max_charge = self.effective_max_charge();
                 self.orb.charge = (self.orb.charge + 2.0).min(self.orb.max_charge as f64);
             }
             PrestigeUpgradeId::MeteorMastery => {
@@ -904,7 +1186,9 @@ impl Simulation {
             return false;
         }
         self.energy = (self.energy - cost).max(0.0);
-        let dur = id.base_duration_secs();
+        let dur = ((id.base_duration_secs() as f64) * self.void_relics.lab_duration_scale())
+            .round()
+            .max(10.0) as u64;
         self.active_research.push(ActiveResearch {
             id,
             started_unix_secs: now_unix_secs,
@@ -915,6 +1199,7 @@ impl Simulation {
 
     pub fn research_projects(&self, now_unix_secs: u64) -> Vec<ResearchView> {
         let has_slot = self.active_research.len() < self.max_research_slots();
+        let dur_scale = self.void_relics.lab_duration_scale();
         ResearchId::ALL
             .iter()
             .map(|&id| {
@@ -926,7 +1211,7 @@ impl Simulation {
                     active,
                     self.energy,
                     has_slot,
-                    1.0,
+                    dur_scale,
                     now_unix_secs,
                 )
             })
@@ -1019,6 +1304,9 @@ impl Simulation {
             1.0
         };
         od * self.current_cosmic_event.global_energy_mult()
+            * self.void_relics.echo_orb_energy_mult()
+            * self.challenge_energy_multiplier()
+            * self.astral_beacon_multiplier()
     }
 
     /// Returns a clear, motivating "Next Goal" cliff guide string for the HUD.
@@ -1055,7 +1343,37 @@ impl Simulation {
         if self.upgrades.level(UpgradeId::StageThreeWarp) == 0 {
             return format!(
                 "NEXT CLIFF: Stage-3 Warp Core ({} ⚡)",
-                format_number(self.upgrades.cost(UpgradeId::StageThreeWarp))
+                format_number(
+                    self.upgrades.cost(UpgradeId::StageThreeWarp) * self.upgrade_cost_multiplier()
+                )
+            );
+        }
+        if let Some(ch) = self.active_challenge {
+            return format!(
+                "CHALLENGE: {} ({} / {})",
+                ch.name(),
+                format_altitude(self.run_best_altitude),
+                format_altitude(ch.target_altitude())
+            );
+        }
+        if self.cosmic_fold_count == 0 && !self.can_cosmic_fold() {
+            return format!(
+                "NEXT GOAL: Cosmic Fold ({} / 1.00Mm)",
+                format_altitude(self.orb.best_altitude.max(self.run_best_altitude))
+            );
+        }
+        if self.cosmic_fold_count == 0 && self.can_cosmic_fold() {
+            return format!(
+                "READY: Cosmic Fold (+{} ◈ Void Prisms)",
+                self.pending_void_prisms()
+            );
+        }
+        if self.astral_beacon_stage < ASTRAL_BEACON_MAX_STAGE {
+            return format!(
+                "MONUMENT: Astral Beacon Stage {}/{} ({} ⚡)",
+                self.astral_beacon_stage + 1,
+                ASTRAL_BEACON_MAX_STAGE,
+                format_number(astral_beacon_stage_cost(self.astral_beacon_stage))
             );
         }
         if let Some(nz) = self.next_sky_zone() {
@@ -1065,7 +1383,7 @@ impl Simulation {
                 format_altitude(nz.min_altitude)
             );
         }
-        "ENDLESS ASCENT • INFINITE VAPOR".to_string()
+        "ASTRAL BEACON LIT • INFINITE VAPOR".to_string()
     }
 
     pub fn bounce_streak(&self) -> u32 {
@@ -1073,11 +1391,12 @@ impl Simulation {
     }
 
     pub fn combo_multiplier(&self) -> f64 {
-        let cap1 = if self.has_research(ResearchId::StreakStabilizer) {
+        let base_cap: u32 = if self.has_research(ResearchId::StreakStabilizer) {
             45
         } else {
             25
         };
+        let cap1 = base_cap.saturating_add(self.void_relics.extra_streak_cap());
         let first_tier = self.bounce_streak.min(cap1) as f64 * 0.10;
         let second_tier = self.bounce_streak.saturating_sub(cap1).min(50) as f64 * 0.03;
         1.0 + first_tier + second_tier
@@ -1206,9 +1525,10 @@ impl Simulation {
     }
 
     pub fn affordable_upgrade_count(&self) -> u32 {
+        let eff_energy = self.energy / self.upgrade_cost_multiplier();
         UpgradeId::ALL
             .iter()
-            .filter(|&&id| self.upgrades.can_afford(id, self.energy))
+            .filter(|&&id| self.upgrades.can_afford(id, eff_energy))
             .count() as u32
     }
 
@@ -1217,16 +1537,23 @@ impl Simulation {
     }
 
     pub fn upgrades_for_bulk(&self, mode: BulkMode) -> Vec<UpgradeView> {
+        let cost_mult = self.upgrade_cost_multiplier();
+        let eff_energy = self.energy / cost_mult;
         UpgradeId::ALL
             .iter()
             .map(|&id| {
-                self.upgrades.view(
+                let mut v = self.upgrades.view(
                     id,
-                    self.energy,
+                    eff_energy,
                     self.prestige_upgrades,
                     self.active_core,
                     mode,
-                )
+                );
+                if (cost_mult - 1.0).abs() > 1e-6 {
+                    v.cost *= cost_mult;
+                    v.cost_formatted = format_number(v.cost);
+                }
+                v
             })
             .collect()
     }
@@ -1249,6 +1576,13 @@ impl Simulation {
             .map(|r| r.as_key().to_string())
             .collect();
         completed_res.sort();
+
+        let mut completed_ch: Vec<String> = self
+            .completed_challenges
+            .iter()
+            .map(|c| c.as_key().to_string())
+            .collect();
+        completed_ch.sort();
 
         let eps_snap = self.energy_per_sec().max(self.drone_eps());
         let payload = SaveData {
@@ -1289,6 +1623,15 @@ impl Simulation {
             active_research: self.active_research.clone(),
             overdrive_remaining_secs: self.overdrive_remaining_secs,
             total_playtime_secs: self.total_playtime_secs,
+            void_prisms: self.void_prisms,
+            cosmic_fold_count: self.cosmic_fold_count,
+            echo_orb: self.void_relics.echo_orb,
+            chrono_lab: self.void_relics.chrono_lab,
+            infinite_streak: self.void_relics.infinite_streak,
+            astral_headstart: self.void_relics.astral_headstart,
+            active_challenge: self.active_challenge,
+            completed_challenges: completed_ch,
+            astral_beacon_stage: self.astral_beacon_stage,
             last_saved_unix_secs: now_unix_secs,
             last_eps_snapshot: eps_snap,
         };
@@ -1317,8 +1660,18 @@ impl Simulation {
             ring_resonance: data.ring_resonance,
             auto_buyer: data.auto_buyer,
         };
+        let void_relics = VoidRelicState {
+            echo_orb: data.echo_orb,
+            chrono_lab: data.chrono_lab,
+            infinite_streak: data.infinite_streak,
+            astral_headstart: data.astral_headstart.min(1),
+        };
 
-        let max_charge = upgrades.max_charge(prestige_upgrades.hyper_core, data.active_core);
+        let max_charge = if data.active_challenge == Some(ChallengeId::SingleCharge) {
+            1
+        } else {
+            upgrades.max_charge(prestige_upgrades.hyper_core, data.active_core)
+        };
         let highest_zone_index = sky_zone_for_altitude(data.best_altitude).index;
         let unlocked_milestones: HashSet<MilestoneId> = data
             .unlocked_milestones
@@ -1330,6 +1683,11 @@ impl Simulation {
             .iter()
             .filter_map(|k| ResearchId::from_key(k))
             .collect();
+        let completed_challenges: HashSet<ChallengeId> = data
+            .completed_challenges
+            .iter()
+            .filter_map(|k| ChallengeId::from_key(k))
+            .collect();
 
         let mut sim = Self {
             chamber_mode: data.chamber_mode,
@@ -1340,8 +1698,14 @@ impl Simulation {
             run_best_altitude: data.run_best_altitude,
             starlight_shards: data.starlight_shards,
             prestige_count: data.prestige_count,
+            void_prisms: data.void_prisms,
+            cosmic_fold_count: data.cosmic_fold_count,
             upgrades,
             prestige_upgrades,
+            void_relics,
+            active_challenge: data.active_challenge,
+            completed_challenges,
+            astral_beacon_stage: data.astral_beacon_stage.min(ASTRAL_BEACON_MAX_STAGE),
             active_core: data.active_core,
             auto_buyer_enabled: data.auto_buyer_enabled && prestige_upgrades.auto_buyer >= 1,
             auto_buyer_cooldown: 0.0,
@@ -1639,5 +2003,83 @@ mod tests {
         assert!((sim.overdrive_remaining_secs() - 7200.0).abs() < 1e-6);
         sim.step(0.1);
         assert!(sim.overdrive_remaining_secs() < 7200.0);
+    }
+
+    #[test]
+    fn cosmic_fold_void_relics_challenges_and_astral_beacon() {
+        let mut sim = Simulation::new();
+        assert!(!sim.can_cosmic_fold());
+        assert_eq!(sim.void_relics().len(), 4);
+        assert_eq!(sim.challenges().len(), 6);
+        assert_eq!(sim.astral_beacon_stage(), 0);
+
+        // Reaching 1.5Mm unlocks Cosmic Fold and grants Void Prisms
+        sim.orb.best_altitude = 1_500_000.0;
+        sim.run_best_altitude = 1_500_000.0;
+        assert!(sim.can_cosmic_fold());
+        let prisms = sim.cosmic_fold();
+        assert!(prisms >= 1);
+        assert_eq!(sim.cosmic_fold_count(), 1);
+        assert_eq!(sim.void_prisms(), prisms);
+
+        // Give extra prisms to buy all 4 Void Relics
+        sim.void_prisms += 20;
+        assert!(sim.buy_void_relic(VoidRelicId::EchoOrb));
+        assert_eq!(sim.echo_orb_level(), 1);
+        assert!(sim.buy_void_relic(VoidRelicId::ChronoLab));
+        assert!(sim.buy_void_relic(VoidRelicId::InfiniteStreak));
+        assert!(sim.buy_void_relic(VoidRelicId::AstralHeadstart));
+        assert!(!sim.buy_void_relic(VoidRelicId::AstralHeadstart)); // max level 1
+
+        // ChronoLab halves research duration (CryoThrusters 300s -> 150s)
+        seed_energy(&mut sim, 1000.0);
+        let t0 = 1_800_000_000_u64;
+        assert!(sim.start_research(ResearchId::CryoThrusters, t0));
+        let done = sim.tick_clock(t0 + 150);
+        assert_eq!(done.len(), 1);
+
+        // AFK Ascent challenge disables manual taps & completes at 500m
+        sim.start_challenge(ChallengeId::AfkAscent);
+        assert_eq!(sim.active_challenge(), Some(ChallengeId::AfkAscent));
+        assert!(!sim.tap().succeeded);
+        sim.orb.altitude = 520.0;
+        sim.orb.current_peak = 520.0;
+        let out = sim.step(1.0 / 60.0);
+        assert_eq!(out.challenges_completed.len(), 1);
+        assert_eq!(out.challenges_completed[0].id, ChallengeId::AfkAscent);
+        assert_eq!(sim.active_challenge(), None);
+        assert_eq!(sim.completed_challenge_count(), 1);
+
+        // SingleCharge locks max_charge to 1, and exit_challenge restores normal max_charge
+        sim.start_challenge(ChallengeId::SingleCharge);
+        assert_eq!(sim.orb().max_charge, 1);
+        sim.exit_challenge();
+        assert!(sim.orb().max_charge >= BASE_MAX_CHARGE);
+
+        // OrbitalTrial applies 1.5x upgrade cost multiplier
+        let normal_cost = sim.upgrades()[0].cost;
+        sim.start_challenge(ChallengeId::OrbitalTrial);
+        let trial_cost = sim.upgrades()[0].cost;
+        assert!((trial_cost / normal_cost - 1.5).abs() < 1e-4);
+        sim.exit_challenge();
+
+        // 5-Stage Astral Beacon builds Stages 1..4 by energy, Stage 5 requires 10Gm
+        seed_energy(&mut sim, 1e35);
+        for _ in 0..4 {
+            assert!(sim.build_astral_beacon_stage());
+        }
+        assert_eq!(sim.astral_beacon_stage(), 4);
+        assert!(!sim.build_astral_beacon_stage()); // Needs 10Gm altitude for Stage 5
+        sim.orb.best_altitude = ASTRAL_BEACON_FINAL_ALTITUDE;
+        assert!(sim.build_astral_beacon_stage());
+        assert!(sim.astral_beacon_complete());
+
+        // Save/load preserves all Milestone 7 state
+        let json = sim.to_save_json_at(t0 + 500).expect("save m7");
+        let restored = Simulation::from_save_json(&json).expect("load m7");
+        assert_eq!(restored.cosmic_fold_count(), 1);
+        assert_eq!(restored.echo_orb_level(), 1);
+        assert_eq!(restored.completed_challenge_count(), 1);
+        assert_eq!(restored.astral_beacon_stage(), ASTRAL_BEACON_MAX_STAGE);
     }
 }

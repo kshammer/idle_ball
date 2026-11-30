@@ -8,6 +8,7 @@ use crate::economy::{
     BASE_MAX_CHARGE, MilestoneUnlockEvent, STAGE_THREE_TRIGGER_ALTITUDE,
     STAGE_TWO_TRIGGER_ALTITUDE, UpgradeId, next_sky_zone, sky_zone_for_altitude,
 };
+use crate::endgame::ChallengeCompleteEvent;
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 30.0;
@@ -226,6 +227,7 @@ pub struct StepOutput {
     pub zone_unlocks: Vec<ZoneUnlockEvent>,
     pub rings: Vec<RingCollectEvent>,
     pub milestones: Vec<MilestoneUnlockEvent>,
+    pub challenges_completed: Vec<ChallengeCompleteEvent>,
     pub auto_bought: Vec<UpgradeId>,
     pub rocket_ignited: bool,
     pub stage_two_ignited: bool,
@@ -255,6 +257,7 @@ pub(crate) struct SkyClimbParams {
     pub ring_energy_multiplier: f64,
     pub landing_energy_multiplier: f64,
     pub global_energy_multiplier: f64,
+    pub gravity_multiplier: f64,
     pub core_meteor_bonus_mult: f64,
     pub prestige_energy_multiplier: f64,
     pub milestone_energy_multiplier: f64,
@@ -545,7 +548,7 @@ pub(crate) fn step_sky_climb(
                 }
             }
 
-            let g = (*rt.arc_gravity).max(GRAVITY);
+            let g = (*rt.arc_gravity).max(GRAVITY) * params.gravity_multiplier.max(1.0);
             let next_alt = orb.altitude + prev_vy * step_dt - 0.5 * g * step_dt * step_dt;
             orb.velocity_y = prev_vy - g * step_dt;
             orb.altitude = next_alt;

@@ -34,6 +34,8 @@ var _store_badge_label: Label
 var _reset_overlay: Control
 var _offline_overlay: Control
 var _offline_desc_label: Label
+var _victory_overlay: Control
+var _victory_desc_label: Label
 var _autosave_timer: float = 0.0
 var _clock_tick_timer: float = 0.0
 var _last_energy_text: String = ""
@@ -90,7 +92,9 @@ func _sync_store_window(hud: Dictionary) -> void:
 		_sim.get_upgrades_for_bulk(bulk_mode),
 		_sim.get_prestige_upgrades(),
 		_sim.get_milestones(),
-		_sim.get_research_projects(now_ts)
+		_sim.get_research_projects(now_ts),
+		_sim.get_void_relics(),
+		_sim.get_challenges()
 	)
 
 
@@ -172,14 +176,22 @@ func _build_ui() -> void:
 	_store_window.overdrive_requested.connect(_on_overdrive_requested)
 	_store_window.prestige_requested.connect(_on_prestige_requested)
 	_store_window.prestige_upgrade_selected.connect(_on_prestige_upgrade_requested)
+	_store_window.cosmic_fold_requested.connect(_on_cosmic_fold_requested)
+	_store_window.void_relic_selected.connect(_on_void_relic_selected)
+	_store_window.challenge_start_requested.connect(_on_challenge_start_requested)
+	_store_window.challenge_exit_requested.connect(_on_challenge_exit_requested)
+	_store_window.astral_beacon_requested.connect(_on_astral_beacon_requested)
 	add_child(_store_window)
 
-	# 7. Reset Confirmation Overlay & Welcome Back Offline Earnings Overlay (hidden initially)
+	# 7. Reset Confirmation, Offline Earnings & Astral Beacon Victory Overlays (hidden initially)
 	_reset_overlay = _build_reset_overlay()
 	add_child(_reset_overlay)
 
 	_offline_overlay = _build_offline_overlay()
 	add_child(_offline_overlay)
+
+	_victory_overlay = _build_victory_overlay()
+	add_child(_victory_overlay)
 
 
 func _build_hud_panel() -> PanelContainer:
@@ -560,6 +572,60 @@ func _build_offline_overlay() -> Control:
 	return overlay
 
 
+func _build_victory_overlay() -> Control:
+	var overlay := ColorRect.new()
+	overlay.name = "VictoryOverlay"
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.color = Color(0.03, 0.01, 0.09, 0.82)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	overlay.visible = false
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var modal := PanelContainer.new()
+	modal.custom_minimum_size = Vector2(700, 0)
+	modal.add_theme_stylebox_override("panel", _make_glass_style(
+		Color(0.09, 0.05, 0.21, 0.96),
+		Color(0.96, 0.82, 0.52, 0.90),
+		24,
+		34,
+		30
+	))
+	center.add_child(modal)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 18)
+	modal.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "★  A S T R A L   B E A C O N   L I T  ★"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 28)
+	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.58, 1.0))
+	vbox.add_child(title)
+
+	_victory_desc_label = Label.new()
+	_victory_desc_label.name = "VictoryDescLabel"
+	_victory_desc_label.text = ""
+	_victory_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_victory_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_victory_desc_label.add_theme_font_size_override("font_size", 21)
+	_victory_desc_label.add_theme_color_override("font_color", Color(0.90, 0.94, 1.0, 0.96))
+	vbox.add_child(_victory_desc_label)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_child(btn_row)
+
+	var cont_btn := _make_modal_button("Endless Ascent ★", Color(0.24, 0.12, 0.42, 0.96), Color(0.96, 0.82, 0.52, 0.94))
+	cont_btn.pressed.connect(func() -> void: _victory_overlay.visible = false)
+	btn_row.add_child(cont_btn)
+
+	return overlay
+
+
 func _make_stat_divider() -> Label:
 	var lbl := Label.new()
 	lbl.text = "•"
@@ -685,6 +751,12 @@ func _process(delta: float) -> void:
 		_arena.add_milestone_unlocks(milestones)
 		_audio.play_upgrade()
 
+	var challenges_completed: Array = step_result.get("challenges_completed", [])
+	if not challenges_completed.is_empty():
+		_arena.add_challenge_completions(challenges_completed)
+		_audio.play_prestige_chord()
+		_save_game()
+
 	_clock_tick_timer += dt
 	if _clock_tick_timer >= 1.0:
 		_clock_tick_timer = 0.0
@@ -764,11 +836,17 @@ func _refresh_ui(hud: Dictionary = {}) -> void:
 
 	var shards := int(hud.get("starlight_shards", 0))
 	var prestige_count := int(hud.get("prestige_count", 0))
-	var show_shards := shards > 0 or prestige_count > 0
+	var prisms := int(hud.get("void_prisms", 0))
+	var fold_count := int(hud.get("cosmic_fold_count", 0))
+	var show_shards := shards > 0 or prestige_count > 0 or prisms > 0 or fold_count > 0
 	_shards_label.visible = show_shards
 	_zone_shards_divider.visible = show_shards
 	if show_shards:
-		_shards_label.text = "★ %s SHARDS" % String(hud.get("starlight_shards_formatted", "0"))
+		var shard_txt := "★ %s" % String(hud.get("starlight_shards_formatted", "0"))
+		if prisms > 0 or fold_count > 0:
+			_shards_label.text = "%s  •  ◈ %s" % [shard_txt, String(hud.get("void_prisms_formatted", "0"))]
+		else:
+			_shards_label.text = "%s SHARDS" % shard_txt
 
 	var streak := int(hud.get("bounce_streak", 0))
 	var show_combo := streak >= 2
@@ -909,6 +987,85 @@ func _on_prestige_upgrade_requested(key: String) -> void:
 		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
 		_refresh_ui(hud)
 		_save_game()
+
+
+func _on_cosmic_fold_requested() -> void:
+	if _sim == null:
+		return
+	var prisms: int = _sim.trigger_cosmic_fold()
+	if prisms > 0:
+		_audio.play_prestige_chord()
+		_arena.clear_effects()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_sync_backdrop_uniforms(hud, 0.0)
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_void_relic_selected(key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.buy_void_relic(key):
+		_audio.play_upgrade()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_challenge_start_requested(key: String) -> void:
+	if _sim == null:
+		return
+	if _sim.start_challenge(key):
+		_audio.play_upgrade()
+		_arena.clear_effects()
+		close_store()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+		_sync_backdrop_uniforms(hud, 0.0)
+		_refresh_ui(hud)
+		_save_game()
+
+
+func _on_challenge_exit_requested() -> void:
+	if _sim == null:
+		return
+	_sim.exit_challenge()
+	_audio.play_tap()
+	var hud: Dictionary = _sim.get_hud_snapshot()
+	_arena.update_state(hud, 0.0, _sim.get_sky_rings())
+	_refresh_ui(hud)
+	_save_game()
+
+
+func _on_astral_beacon_requested() -> void:
+	if _sim == null:
+		return
+	if _sim.build_astral_beacon_stage():
+		_audio.play_prestige_chord()
+		var hud: Dictionary = _sim.get_hud_snapshot()
+		_refresh_ui(hud)
+		_save_game()
+		if bool(hud.get("astral_beacon_complete", false)) and _victory_overlay != null:
+			var secs := int(float(hud.get("total_playtime_secs", 0.0)))
+			var hrs := int(secs / 3600)
+			var mins := int((secs % 3600) / 60)
+			_victory_desc_label.text = (
+				"You illuminated the Astral Beacon across Infinite Vapor!\n\n"
+				+ "Best Altitude: %s\n"
+				+ "Lifetime Energy: %s ⚡\n"
+				+ "Playtime: %dh %dm  •  Cosmic Folds: %d\n\n"
+				+ "Enjoy +250%% permanent Energy in Endless Ascent."
+			) % [
+				String(hud.get("best_altitude_formatted", "10.00Gm")),
+				String(hud.get("total_energy_formatted", "0")),
+				hrs,
+				mins,
+				int(hud.get("cosmic_fold_count", 0))
+			]
+			close_store()
+			_victory_overlay.visible = true
 
 
 func _on_sound_pressed() -> void:

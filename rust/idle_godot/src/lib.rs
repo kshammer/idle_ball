@@ -1,9 +1,11 @@
 use godot::prelude::*;
 use idle_core::{
-    BulkMode, ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView,
-    PeakEvent, PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, ResearchCompleteEvent,
-    ResearchId, ResearchView, RingCollectEvent, Simulation, SkyRingView, UpgradeId, UpgradeView,
-    ZoneUnlockEvent, format_altitude, format_duration_secs, format_number, format_rate,
+    ASTRAL_BEACON_MAX_STAGE, BulkMode, ChallengeCompleteEvent, ChallengeId, ChallengeView,
+    ChamberMode, FlightCore, LandingEvent, MilestoneUnlockEvent, MilestoneView, PeakEvent,
+    PrestigeUpgradeId, PrestigeUpgradeView, PulseEvent, ResearchCompleteEvent, ResearchId,
+    ResearchView, RingCollectEvent, Simulation, SkyRingView, UpgradeId, UpgradeView, VoidRelicId,
+    VoidRelicView, ZoneUnlockEvent, astral_beacon_stage_cost, astral_beacon_stage_name,
+    format_altitude, format_duration_secs, format_number, format_rate,
 };
 
 struct CosmicPulseExtension;
@@ -50,6 +52,11 @@ impl IdleSim {
             .iter()
             .map(milestone_unlock_to_dict)
             .collect();
+        let challenges_completed: Array<VarDictionary> = output
+            .challenges_completed
+            .iter()
+            .map(challenge_complete_to_dict)
+            .collect();
         let auto_bought: Array<GString> = output
             .auto_bought
             .iter()
@@ -63,6 +70,7 @@ impl IdleSim {
             "zone_unlocks" => &zone_unlocks,
             "rings" => &rings,
             "milestones" => &milestones,
+            "challenges_completed" => &challenges_completed,
             "auto_bought" => &auto_bought,
             "rocket_ignited" => output.rocket_ignited,
             "stage_two_ignited" => output.stage_two_ignited,
@@ -156,6 +164,18 @@ impl IdleSim {
         let (cosmic_ev, cosmic_rem) = self.sim.current_cosmic_event();
         let od_secs = self.sim.overdrive_remaining_secs();
         let next_goal = self.sim.next_goal_text();
+        let active_ch = self.sim.active_challenge();
+        let active_ch_target_fmt =
+            active_ch.map_or_else(String::new, |c| format_altitude(c.target_altitude()));
+        let beacon_stage = self.sim.astral_beacon_stage();
+        let beacon_next_cost_fmt = if beacon_stage >= ASTRAL_BEACON_MAX_STAGE {
+            "COMPLETE".to_string()
+        } else {
+            format!(
+                "{} ⚡",
+                format_number(astral_beacon_stage_cost(beacon_stage))
+            )
+        };
 
         vdict! {
             "energy" => energy,
@@ -234,10 +254,32 @@ impl IdleSim {
             "pending_prestige_shards_formatted" => format_number(self.sim.pending_prestige_shards() as f64).as_str(),
             "prestige_min_altitude" => idle_core::PRESTIGE_MIN_ALTITUDE,
             "affordable_prestige_count" => i64::from(self.sim.affordable_prestige_count()),
+            "can_cosmic_fold" => self.sim.can_cosmic_fold(),
+            "pending_void_prisms" => self.sim.pending_void_prisms() as i64,
+            "pending_void_prisms_formatted" => format_number(self.sim.pending_void_prisms() as f64).as_str(),
+            "void_prisms" => self.sim.void_prisms() as i64,
+            "void_prisms_formatted" => format_number(self.sim.void_prisms() as f64).as_str(),
+            "cosmic_fold_count" => i64::from(self.sim.cosmic_fold_count()),
+            "echo_orb_level" => i64::from(self.sim.echo_orb_level()),
+            "active_challenge_key" => active_ch.map_or("", ChallengeId::as_key),
+            "active_challenge_name" => active_ch.map_or("", ChallengeId::name),
+            "active_challenge_target_formatted" => active_ch_target_fmt.as_str(),
+            "completed_challenge_count" => self.sim.completed_challenge_count() as i64,
+            "total_challenge_count" => ChallengeId::ALL.len() as i64,
+            "astral_beacon_stage" => i64::from(beacon_stage),
+            "astral_beacon_max_stage" => i64::from(ASTRAL_BEACON_MAX_STAGE),
+            "astral_beacon_stage_name" => astral_beacon_stage_name(beacon_stage),
+            "astral_beacon_next_cost_formatted" => beacon_next_cost_fmt.as_str(),
+            "can_build_astral_beacon" => self.sim.can_build_astral_beacon(),
+            "astral_beacon_complete" => self.sim.astral_beacon_complete(),
+            "perfect_bounces_total" => i64::try_from(self.sim.perfect_bounces_total()).unwrap_or(i64::MAX),
+            "total_rings_collected" => i64::try_from(self.sim.total_rings_collected()).unwrap_or(i64::MAX),
             "total_store_notifications" => i64::from(
                 self.sim.affordable_upgrade_count()
                     + self.sim.affordable_prestige_count()
-                    + u32::from(self.sim.can_prestige()),
+                    + u32::from(self.sim.can_prestige())
+                    + u32::from(self.sim.can_cosmic_fold())
+                    + u32::from(self.sim.can_build_astral_beacon()),
             ),
         }
     }
@@ -341,6 +383,63 @@ impl IdleSim {
     #[func]
     pub fn trigger_prestige(&mut self) -> i64 {
         self.sim.prestige() as i64
+    }
+
+    /// Performs a 2nd-layer Cosmic Fold prestige (`1Mm+`) and returns the Void Prisms awarded.
+    #[func]
+    pub fn trigger_cosmic_fold(&mut self) -> i64 {
+        self.sim.cosmic_fold() as i64
+    }
+
+    /// Returns UI snapshot dictionaries for all 4 Void Prism Relics.
+    #[func]
+    pub fn get_void_relics(&self) -> Array<VarDictionary> {
+        self.sim
+            .void_relics()
+            .iter()
+            .map(void_relic_to_dict)
+            .collect()
+    }
+
+    /// Attempts to purchase one level of a Void Prism Relic by `key`.
+    #[func]
+    pub fn buy_void_relic(&mut self, key: GString) -> bool {
+        let Some(id) = VoidRelicId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.buy_void_relic(id)
+    }
+
+    /// Returns UI snapshot dictionaries for all 6 Cosmic Challenges.
+    #[func]
+    pub fn get_challenges(&self) -> Array<VarDictionary> {
+        self.sim
+            .challenges()
+            .iter()
+            .map(challenge_view_to_dict)
+            .collect()
+    }
+
+    /// Starts a Cosmic Challenge by `key` (resets current run while keeping permanent meta).
+    #[func]
+    pub fn start_challenge(&mut self, key: GString) -> bool {
+        let Some(id) = ChallengeId::from_key(&key.to_string()) else {
+            return false;
+        };
+        self.sim.start_challenge(id);
+        true
+    }
+
+    /// Exits the active Cosmic Challenge immediately, restoring normal rules.
+    #[func]
+    pub fn exit_challenge(&mut self) {
+        self.sim.exit_challenge();
+    }
+
+    /// Builds the next stage of the 5-stage Astral Beacon monument if affordable.
+    #[func]
+    pub fn build_astral_beacon_stage(&mut self) -> bool {
+        self.sim.build_astral_beacon_stage()
     }
 
     /// Serializes the current simulation state to versioned JSON.
@@ -538,6 +637,41 @@ fn prestige_upgrade_to_dict(upgrade: &PrestigeUpgradeView) -> VarDictionary {
         "effect_label" => upgrade.effect_label.as_str(),
         "can_afford" => upgrade.can_afford,
         "is_maxed" => upgrade.is_maxed,
+    }
+}
+
+fn void_relic_to_dict(relic: &VoidRelicView) -> VarDictionary {
+    vdict! {
+        "key" => relic.key,
+        "name" => relic.name,
+        "description" => relic.description,
+        "level" => i64::from(relic.level),
+        "max_level" => relic.max_level.map_or(-1, i64::from),
+        "cost_prisms" => relic.cost_prisms as i64,
+        "cost_formatted" => relic.cost_formatted.as_str(),
+        "effect_label" => relic.effect_label.as_str(),
+        "can_afford" => relic.can_afford,
+        "is_maxed" => relic.is_maxed,
+    }
+}
+
+fn challenge_complete_to_dict(ev: &ChallengeCompleteEvent) -> VarDictionary {
+    vdict! {
+        "key" => ev.id.as_key(),
+        "name" => ev.name,
+        "bonus_pct" => i64::from(ev.bonus_pct),
+    }
+}
+
+fn challenge_view_to_dict(c: &ChallengeView) -> VarDictionary {
+    vdict! {
+        "key" => c.key,
+        "name" => c.name,
+        "description" => c.description,
+        "target_formatted" => c.target_formatted.as_str(),
+        "reward_label" => c.reward_label.as_str(),
+        "completed" => c.completed,
+        "active" => c.active,
     }
 }
 

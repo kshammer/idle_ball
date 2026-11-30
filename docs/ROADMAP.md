@@ -22,14 +22,14 @@
 - [x] **Next-Goal Cliff Tracker:** Clean subtle one-line goal indicator in the top HUD showing your immediate next unlock or prestige target.
 - [x] **Overdrive Boost & 2× Offline Claim Hooks:** Time-limited `+50% Overdrive` boost & `2×` offline earnings claim hook cleanly separated in Rust so Google Play / App Store Rewarded Ads or a one-time Cosmic Pass IAP can plug right in later.
 
-### Milestone 7 — Act II & III Endgame (Cosmic Fold, Echo Orb, Challenges & Finale)
-- [ ] **Cosmic Fold (2nd Prestige Layer at `1Mm+` → Void Prisms):** Resets Starlight Shards & runs to earn permanent **Void Prisms** & unlock 4 game-changing Relics:
+### Milestone 7 — Act II & III Endgame (Cosmic Fold, Echo Orb, Challenges & Finale) [DONE]
+- [x] **Cosmic Fold (2nd Prestige Layer at `1Mm+` → Void Prisms):** Resets Starlight Shards & runs to earn permanent **Void Prisms** & unlock 4 game-changing Relics:
   - **Echo Orb:** Spawns a serene translucent pastel twin orb bouncing in harmonic phase alongside the hero orb (+50%/lv Echo Energy on every bounce!).
   - **Chrono Lab:** Halves Research Lab durations per level.
-  - **Infinite Streak:** Raises Bounce Streak cap from `6×` → `18×`.
-  - **Astral Headstart:** Keeps Trampoline + Auto-Thruster + Booster Rocket Lv 1 after every Horizon Shift.
-- [ ] **6 Cosmic Challenges:** Optional rule-twist runs (*AFK-Only Ascent*, *Heavy Gravity 2×*, *No Rockets*, *Single-Charge Precision*, *No Trampoline Sprint*, *Deep Orbit Trial*) rewarding permanent `+35%` Energy multipliers each.
-- [ ] **Astral Beacon Finale (`10Gm`):** 5-stage endgame monument built at `10Gm Infinite Vapor` with total playtime stats & victory screen.
+  - **Infinite Streak:** Raises Bounce Streak cap by +30 bounces (+3.0× max combo) per level.
+  - **Astral Headstart:** Keeps Trampoline + Auto-Thruster + Booster Rocket Lv 1 after every Horizon Shift & Cosmic Fold.
+- [x] **6 Cosmic Challenges:** Optional rule-twist runs (*AFK Ascent*, *Heavy Gravity 2×*, *Pure Elastic*, *Precision Pulse*, *Freefall Sprint*, *Deep Orbit Trial*) rewarding permanent `+35%` to `+50%` Energy multipliers each.
+- [x] **Astral Beacon Finale (`10Gm`):** 5-stage endgame monument culminating at `10Gm Infinite Vapor` with total playtime stats & victory screen.
 
 ### Milestone 8 — App Store Polish (Themes, Synth Packs, Haptics & Settings)
 - [ ] **4 Calm Lo-Fi Color Themes:** *Twilight Vapor* (default), *Kyoto Sakura*, *Mint Cyber*, *Warm Amber* — earned via Milestones/Challenges and selectable in Settings, smoothly tinting backdrop & accents.

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::economy::FlightCore;
+use crate::endgame::ChallengeId;
 use crate::physics::ChamberMode;
 use crate::research::ActiveResearch;
 
@@ -65,6 +66,24 @@ pub struct SaveData {
     #[serde(default)]
     pub active_research: Vec<ActiveResearch>,
     #[serde(default)]
+    pub void_prisms: u64,
+    #[serde(default)]
+    pub cosmic_fold_count: u32,
+    #[serde(default)]
+    pub echo_orb: u32,
+    #[serde(default)]
+    pub chrono_lab: u32,
+    #[serde(default)]
+    pub infinite_streak: u32,
+    #[serde(default)]
+    pub astral_headstart: u32,
+    #[serde(default)]
+    pub active_challenge: Option<ChallengeId>,
+    #[serde(default)]
+    pub completed_challenges: Vec<String>,
+    #[serde(default)]
+    pub astral_beacon_stage: u32,
+    #[serde(default)]
     pub overdrive_remaining_secs: f64,
     #[serde(default)]
     pub total_playtime_secs: f64,
@@ -105,6 +124,10 @@ impl SaveData {
         self.total_playtime_secs = sanitize_non_negative_f64(self.total_playtime_secs);
         self.last_eps_snapshot = sanitize_non_negative_f64(self.last_eps_snapshot);
         self.auto_buyer = self.auto_buyer.min(1);
+        self.astral_headstart = self.astral_headstart.min(1);
+        self.astral_beacon_stage = self
+            .astral_beacon_stage
+            .min(crate::endgame::ASTRAL_BEACON_MAX_STAGE);
         if self.auto_buyer == 0 {
             self.auto_buyer_enabled = false;
         }

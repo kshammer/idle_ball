@@ -9,6 +9,11 @@ signal research_requested(key: String)
 signal overdrive_requested()
 signal prestige_requested()
 signal prestige_upgrade_selected(key: String)
+signal cosmic_fold_requested()
+signal void_relic_selected(key: String)
+signal challenge_start_requested(key: String)
+signal challenge_exit_requested()
+signal astral_beacon_requested()
 signal closed()
 
 var _ui_built: bool = false
@@ -54,6 +59,7 @@ var _cards: Array[UpgradeCard] = []
 
 var _prestige_pane: ScrollContainer
 var _prestige_vbox: VBoxContainer
+var _prestige_card_list: VBoxContainer
 var _shards_pill_label: Label
 var _prestige_status_label: Label
 var _prestige_button: Button
@@ -63,6 +69,12 @@ var _prestige_btn_pressed: StyleBoxFlat
 var _prestige_btn_disabled: StyleBoxFlat
 var _prestige_cards: Array[UpgradeCard] = []
 
+var _prisms_pill_label: Label
+var _cosmic_fold_status_label: Label
+var _cosmic_fold_button: Button
+var _void_relic_list: VBoxContainer
+var _void_relic_cards: Array[UpgradeCard] = []
+
 var _lab_pane: ScrollContainer
 var _lab_vbox: VBoxContainer
 var _lab_summary_label: Label
@@ -71,7 +83,15 @@ var _research_rows: Array[Dictionary] = []
 
 var _milestones_pane: ScrollContainer
 var _milestones_vbox: VBoxContainer
+var _beacon_stage_label: Label
+var _beacon_desc_label: Label
+var _beacon_progress_bar: ProgressBar
+var _beacon_button: Button
+var _challenges_summary_label: Label
+var _challenges_list: VBoxContainer
+var _challenge_rows: Array[Dictionary] = []
 var _milestone_summary_label: Label
+var _milestones_list: VBoxContainer
 var _milestone_rows: Array[Dictionary] = []
 
 
@@ -356,9 +376,22 @@ func _ensure_ui() -> void:
 	_prestige_pane.add_child(_prestige_vbox)
 
 	_prestige_vbox.add_child(_build_horizon_shift_card())
+	_prestige_card_list = VBoxContainer.new()
+	_prestige_card_list.name = "StarlightCardList"
+	_prestige_card_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_prestige_card_list.add_theme_constant_override("separation", 12)
+	_prestige_vbox.add_child(_prestige_card_list)
 	_sync_prestige_card_count(6)
 
-	# MILESTONES pane: Permanent bonus summary + 10 achievement cards
+	_prestige_vbox.add_child(_build_cosmic_fold_card())
+	_void_relic_list = VBoxContainer.new()
+	_void_relic_list.name = "VoidRelicCardList"
+	_void_relic_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_void_relic_list.add_theme_constant_override("separation", 12)
+	_prestige_vbox.add_child(_void_relic_list)
+	_sync_void_relic_card_count(4)
+
+	# GOALS pane: 5-Stage Astral Beacon + 6 Cosmic Challenges + 10 Permanent Milestones
 	_milestones_pane = ScrollContainer.new()
 	_milestones_pane.name = "MilestonesScroll"
 	_milestones_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -373,7 +406,20 @@ func _ensure_ui() -> void:
 	_milestones_vbox.add_theme_constant_override("separation", 12)
 	_milestones_pane.add_child(_milestones_vbox)
 
+	_milestones_vbox.add_child(_build_astral_beacon_card())
+	_milestones_vbox.add_child(_build_challenges_banner())
+	_challenges_list = VBoxContainer.new()
+	_challenges_list.name = "ChallengesList"
+	_challenges_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_challenges_list.add_theme_constant_override("separation", 10)
+	_milestones_vbox.add_child(_challenges_list)
+
 	_milestones_vbox.add_child(_build_milestone_summary_banner())
+	_milestones_list = VBoxContainer.new()
+	_milestones_list.name = "MilestonesCardsList"
+	_milestones_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_milestones_list.add_theme_constant_override("separation", 10)
+	_milestones_vbox.add_child(_milestones_list)
 	_refresh_bulk_styles()
 	_refresh_tab_styles()
 
@@ -701,11 +747,299 @@ func _sync_prestige_card_count(target_count: int) -> void:
 		var card := UpgradeCard.new()
 		card.name = "PrestigeUpgradeCard%d" % _prestige_cards.size()
 		card.purchase_requested.connect(_on_prestige_card_purchase_requested)
-		_prestige_vbox.add_child(card)
+		_prestige_card_list.add_child(card)
 		_prestige_cards.append(card)
 	while _prestige_cards.size() > target_count:
 		var removed: UpgradeCard = _prestige_cards.pop_back()
 		removed.queue_free()
+
+
+func _sync_void_relic_card_count(target_count: int) -> void:
+	while _void_relic_cards.size() < target_count:
+		var card := UpgradeCard.new()
+		card.name = "VoidRelicCard%d" % _void_relic_cards.size()
+		card.purchase_requested.connect(_on_void_relic_purchase_requested)
+		_void_relic_list.add_child(card)
+		_void_relic_cards.append(card)
+	while _void_relic_cards.size() > target_count:
+		var removed: UpgradeCard = _void_relic_cards.pop_back()
+		removed.queue_free()
+
+
+func _build_cosmic_fold_card() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.name = "CosmicFoldCard"
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.11, 0.06, 0.24, 0.94),
+		Color(0.74, 0.58, 0.98, 0.78),
+		20,
+		22,
+		18
+	))
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	card.add_child(vbox)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 12)
+	vbox.add_child(top_row)
+
+	var title := Label.new()
+	title.text = "C O S M I C   F O L D"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	title.add_theme_font_size_override("font_size", 23)
+	title.add_theme_color_override("font_color", Color(0.84, 0.76, 1.0, 1.0))
+	top_row.add_child(title)
+
+	var prisms_pill := PanelContainer.new()
+	prisms_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	prisms_pill.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.16, 0.09, 0.30, 0.94),
+		Color(0.74, 0.58, 0.98, 0.84),
+		12,
+		14,
+		6
+	))
+	top_row.add_child(prisms_pill)
+
+	_prisms_pill_label = Label.new()
+	_prisms_pill_label.name = "StorePrismsLabel"
+	_prisms_pill_label.text = "◈ 0"
+	_prisms_pill_label.add_theme_font_size_override("font_size", 20)
+	_prisms_pill_label.add_theme_color_override("font_color", Color(0.84, 0.74, 1.0, 1.0))
+	prisms_pill.add_child(_prisms_pill_label)
+
+	var desc := Label.new()
+	desc.text = "2nd-Layer Prestige at 1.00Mm+. Reset Starlight Shards & runs to forge Void Prisms (◈) for permanent Echo Orb & Chrono Lab Relics."
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_font_size_override("font_size", 17)
+	desc.add_theme_color_override("font_color", Color(0.84, 0.80, 0.96, 0.88))
+	vbox.add_child(desc)
+
+	_cosmic_fold_status_label = Label.new()
+	_cosmic_fold_status_label.name = "CosmicFoldStatusLabel"
+	_cosmic_fold_status_label.text = "Best Altitude: 0.0m / 1.00Mm"
+	_cosmic_fold_status_label.add_theme_font_size_override("font_size", 18)
+	_cosmic_fold_status_label.add_theme_color_override("font_color", Color(0.56, 0.90, 0.96, 0.94))
+	vbox.add_child(_cosmic_fold_status_label)
+
+	_cosmic_fold_button = Button.new()
+	_cosmic_fold_button.name = "CosmicFoldButton"
+	_cosmic_fold_button.text = "REACH 1.00Mm TO FOLD"
+	_cosmic_fold_button.custom_minimum_size = Vector2(0, 56)
+	_cosmic_fold_button.focus_mode = Control.FOCUS_NONE
+	_cosmic_fold_button.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+	_cosmic_fold_button.add_theme_font_size_override("font_size", 20)
+	_cosmic_fold_button.add_theme_stylebox_override("normal", _make_box_style(Color(0.24, 0.12, 0.42, 0.96), Color(0.76, 0.62, 1.0, 0.94), 14, 18, 8))
+	_cosmic_fold_button.add_theme_stylebox_override("hover", _make_box_style(Color(0.32, 0.16, 0.52, 0.98), Color(0.86, 0.74, 1.0, 0.98), 14, 18, 8))
+	_cosmic_fold_button.add_theme_stylebox_override("pressed", _make_box_style(Color(0.18, 0.09, 0.34, 1.0), Color(0.74, 0.58, 0.98, 0.92), 14, 18, 8))
+	_cosmic_fold_button.add_theme_stylebox_override("disabled", _prestige_btn_disabled)
+	_cosmic_fold_button.add_theme_color_override("font_color", Color(0.95, 0.92, 1.0, 1.0))
+	_cosmic_fold_button.add_theme_color_override("font_disabled_color", Color(0.70, 0.60, 0.82, 0.74))
+	_cosmic_fold_button.disabled = true
+	_cosmic_fold_button.pressed.connect(func() -> void:
+		if not _cosmic_fold_button.disabled:
+			cosmic_fold_requested.emit()
+	)
+	vbox.add_child(_cosmic_fold_button)
+
+	return card
+
+
+func _build_astral_beacon_card() -> PanelContainer:
+	var card := PanelContainer.new()
+	card.name = "AstralBeaconCard"
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.11, 0.08, 0.24, 0.94),
+		Color(0.96, 0.82, 0.52, 0.82),
+		20,
+		20,
+		16
+	))
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	card.add_child(vbox)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(top_row)
+
+	var title := Label.new()
+	title.text = "★  A S T R A L   B E A C O N"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 21)
+	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60, 1.0))
+	top_row.add_child(title)
+
+	_beacon_stage_label = Label.new()
+	_beacon_stage_label.name = "BeaconStageLabel"
+	_beacon_stage_label.text = "STAGE 0 / 5"
+	_beacon_stage_label.add_theme_font_size_override("font_size", 17)
+	_beacon_stage_label.add_theme_color_override("font_color", Color(0.54, 0.92, 0.96, 0.96))
+	top_row.add_child(_beacon_stage_label)
+
+	_beacon_desc_label = Label.new()
+	_beacon_desc_label.name = "BeaconDescLabel"
+	_beacon_desc_label.text = "Endgame Monument: Construct all 5 stages (+50% Energy each) & reach 10Gm Infinite Vapor to complete Cosmic Pulse!"
+	_beacon_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_beacon_desc_label.add_theme_font_size_override("font_size", 16)
+	_beacon_desc_label.add_theme_color_override("font_color", Color(0.86, 0.82, 0.96, 0.88))
+	vbox.add_child(_beacon_desc_label)
+
+	_beacon_progress_bar = ProgressBar.new()
+	_beacon_progress_bar.name = "BeaconProgressBar"
+	_beacon_progress_bar.custom_minimum_size = Vector2(0, 9)
+	_beacon_progress_bar.show_percentage = false
+	_beacon_progress_bar.min_value = 0.0
+	_beacon_progress_bar.max_value = 5.0
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.14, 0.07, 0.24, 0.90)
+	bg.set_corner_radius_all(4)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.96, 0.80, 0.50, 0.94)
+	fill.set_corner_radius_all(4)
+	_beacon_progress_bar.add_theme_stylebox_override("background", bg)
+	_beacon_progress_bar.add_theme_stylebox_override("fill", fill)
+	vbox.add_child(_beacon_progress_bar)
+
+	_beacon_button = Button.new()
+	_beacon_button.name = "AstralBeaconButton"
+	_beacon_button.text = "BUILD STAGE 1  (1.00T ⚡)"
+	_beacon_button.custom_minimum_size = Vector2(0, 50)
+	_beacon_button.focus_mode = Control.FOCUS_NONE
+	_beacon_button.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+	_beacon_button.add_theme_font_size_override("font_size", 18)
+	_beacon_button.add_theme_stylebox_override("normal", _prestige_btn_ready)
+	_beacon_button.add_theme_stylebox_override("hover", _prestige_btn_hover)
+	_beacon_button.add_theme_stylebox_override("pressed", _prestige_btn_pressed)
+	_beacon_button.add_theme_stylebox_override("disabled", _prestige_btn_disabled)
+	_beacon_button.add_theme_color_override("font_color", Color(0.99, 0.94, 0.78, 1.0))
+	_beacon_button.add_theme_color_override("font_disabled_color", Color(0.72, 0.64, 0.84, 0.76))
+	_beacon_button.disabled = true
+	_beacon_button.pressed.connect(func() -> void:
+		if not _beacon_button.disabled:
+			astral_beacon_requested.emit()
+	)
+	vbox.add_child(_beacon_button)
+
+	return card
+
+
+func _build_challenges_banner() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "ChallengesSummaryBanner"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _make_box_style(
+		Color(0.09, 0.16, 0.22, 0.92),
+		Color(0.54, 0.92, 0.78, 0.72),
+		16,
+		18,
+		10
+	))
+	_challenges_summary_label = Label.new()
+	_challenges_summary_label.name = "ChallengesSummaryLabel"
+	_challenges_summary_label.text = "COSMIC CHALLENGES  •  0 / 6 CLEARED"
+	_challenges_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_challenges_summary_label.add_theme_font_size_override("font_size", 17)
+	_challenges_summary_label.add_theme_color_override("font_color", Color(0.86, 0.99, 0.94, 0.96))
+	panel.add_child(_challenges_summary_label)
+	return panel
+
+
+func _sync_challenge_rows(target_count: int) -> void:
+	while _challenge_rows.size() < target_count:
+		var panel := PanelContainer.new()
+		panel.name = "ChallengeCard%d" % _challenge_rows.size()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style := _make_box_style(
+			Color(0.10, 0.05, 0.20, 0.84),
+			Color(0.46, 0.28, 0.64, 0.50),
+			16,
+			16,
+			12
+		)
+		panel.add_theme_stylebox_override("panel", style)
+
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 12)
+		panel.add_child(hbox)
+
+		var left := VBoxContainer.new()
+		left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left.add_theme_constant_override("separation", 4)
+		hbox.add_child(left)
+
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 8)
+		left.add_child(top)
+
+		var name_lbl := Label.new()
+		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_lbl.add_theme_font_size_override("font_size", 19)
+		top.add_child(name_lbl)
+
+		var reward_lbl := Label.new()
+		reward_lbl.add_theme_font_size_override("font_size", 15)
+		reward_lbl.add_theme_color_override("font_color", Color(0.56, 0.94, 0.80, 0.94))
+		top.add_child(reward_lbl)
+
+		var desc_lbl := Label.new()
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.add_theme_font_size_override("font_size", 15)
+		desc_lbl.add_theme_color_override("font_color", Color(0.82, 0.76, 0.92, 0.86))
+		left.add_child(desc_lbl)
+
+		var btn := Button.new()
+		btn.name = "ChallengeActionButton"
+		btn.custom_minimum_size = Vector2(130, 56)
+		btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+		btn.add_theme_font_size_override("font_size", 16)
+		var btn_norm := _make_box_style(Color(0.10, 0.22, 0.28, 0.95), Color(0.54, 0.92, 0.80, 0.90), 12, 8, 6)
+		var btn_act := _make_box_style(Color(0.32, 0.12, 0.28, 0.95), Color(0.96, 0.78, 0.50, 0.92), 12, 8, 6)
+		var btn_done := _make_box_style(Color(0.12, 0.08, 0.22, 0.80), Color(0.52, 0.44, 0.70, 0.50), 12, 8, 6)
+		btn.add_theme_stylebox_override("normal", btn_norm)
+		btn.add_theme_stylebox_override("hover", btn_norm)
+		btn.add_theme_stylebox_override("pressed", btn_norm)
+		btn.add_theme_stylebox_override("disabled", btn_done)
+		btn.add_theme_color_override("font_color", Color(0.94, 0.99, 0.98, 1.0))
+		var row_idx := _challenge_rows.size()
+		btn.pressed.connect(func() -> void: _on_challenge_row_pressed(row_idx))
+		hbox.add_child(btn)
+
+		_challenges_list.add_child(panel)
+		_challenge_rows.append({
+			"key": "",
+			"active": false,
+			"panel": panel,
+			"style": style,
+			"name_lbl": name_lbl,
+			"reward_lbl": reward_lbl,
+			"desc_lbl": desc_lbl,
+			"btn": btn,
+			"btn_norm": btn_norm,
+			"btn_act": btn_act,
+		})
+	while _challenge_rows.size() > target_count:
+		var removed: Dictionary = _challenge_rows.pop_back()
+		(removed["panel"] as Control).queue_free()
+
+
+func _on_challenge_row_pressed(row_idx: int) -> void:
+	if row_idx >= 0 and row_idx < _challenge_rows.size():
+		var row: Dictionary = _challenge_rows[row_idx]
+		if bool(row.get("active", false)):
+			challenge_exit_requested.emit()
+		else:
+			var key := String(row.get("key", ""))
+			if not key.is_empty():
+				challenge_start_requested.emit(key)
 
 
 func _sync_milestone_rows(target_count: int) -> void:
@@ -768,7 +1102,7 @@ func _sync_milestone_rows(target_count: int) -> void:
 		bar.add_theme_stylebox_override("fill", bar_fill)
 		vbox.add_child(bar)
 
-		_milestones_vbox.add_child(panel)
+		_milestones_list.add_child(panel)
 		_milestone_rows.append({
 			"panel": panel,
 			"style": style,
@@ -928,7 +1262,9 @@ func update_store(
 	upgrades: Array,
 	prestige_upgrades: Array = [],
 	milestones: Array = [],
-	research_projects: Array = []
+	research_projects: Array = [],
+	void_relics: Array = [],
+	challenges: Array = []
 ) -> void:
 	_ensure_ui()
 	var energy_text := String(hud.get("energy_formatted", "0"))
@@ -944,8 +1280,9 @@ func update_store(
 		_cards[i].update_data(upgrades[i])
 
 	var can_prestige := bool(hud.get("can_prestige", false))
+	var can_fold := bool(hud.get("can_cosmic_fold", false))
 	var affordable_prestige := int(hud.get("affordable_prestige_count", 0))
-	_prestige_highlight = can_prestige or affordable_prestige > 0
+	_prestige_highlight = can_prestige or can_fold or affordable_prestige > 0
 	_refresh_tab_styles()
 
 	var shards_fmt := String(hud.get("starlight_shards_formatted", "0"))
@@ -979,6 +1316,119 @@ func update_store(
 			card_data["is_unlock"] = false
 			card_data["bulk_count"] = 1
 			_prestige_cards[i].update_data(card_data)
+
+	# Cosmic Fold & Void Relics section
+	_prisms_pill_label.text = "◈ %s" % String(hud.get("void_prisms_formatted", "0"))
+	var best_alt_fmt := String(hud.get("best_altitude_formatted", "0.0m"))
+	var pending_prisms_fmt := String(hud.get("pending_void_prisms_formatted", "0"))
+	if can_fold:
+		_cosmic_fold_status_label.text = "Fold now for +%s ◈ Void Prisms (Folds: %d)" % [pending_prisms_fmt, int(hud.get("cosmic_fold_count", 0))]
+		_cosmic_fold_status_label.add_theme_color_override("font_color", Color(0.86, 0.78, 1.0, 0.98))
+		_cosmic_fold_button.text = "COSMIC FOLD  (+%s ◈)" % pending_prisms_fmt
+		_cosmic_fold_button.disabled = false
+		_cosmic_fold_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	else:
+		_cosmic_fold_status_label.text = "Best Altitude: %s / 1.00Mm" % best_alt_fmt
+		_cosmic_fold_status_label.add_theme_color_override("font_color", Color(0.56, 0.90, 0.96, 0.94))
+		_cosmic_fold_button.text = "REACH 1.00Mm TO FOLD"
+		_cosmic_fold_button.disabled = true
+		_cosmic_fold_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
+
+	if not void_relics.is_empty():
+		_sync_void_relic_card_count(void_relics.size())
+		for i in range(void_relics.size()):
+			var raw_v: Dictionary = void_relics[i]
+			var v_data := raw_v.duplicate()
+			v_data["is_unlock"] = false
+			v_data["bulk_count"] = 1
+			_void_relic_cards[i].update_data(v_data)
+
+	# 5-Stage Astral Beacon card
+	var b_stage := int(hud.get("astral_beacon_stage", 0))
+	var b_max := int(hud.get("astral_beacon_max_stage", 5))
+	var b_name := String(hud.get("astral_beacon_stage_name", "Unbuilt"))
+	var b_cost_fmt := String(hud.get("astral_beacon_next_cost_formatted", ""))
+	var b_can := bool(hud.get("can_build_astral_beacon", false))
+	var b_done := bool(hud.get("astral_beacon_complete", false))
+	_beacon_stage_label.text = "STAGE %d / %d  •  %s" % [b_stage, b_max, b_name.to_upper()]
+	_beacon_progress_bar.max_value = float(b_max)
+	_beacon_progress_bar.value = float(b_stage)
+	if b_done:
+		_beacon_desc_label.text = "★ ASTRAL BEACON COMPLETE! All 5 stages illuminated (+250% Energy). Endless Ascent awaits."
+		_beacon_button.text = "★ BEACON ILLUMINATED ★"
+		_beacon_button.disabled = true
+		_beacon_button.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	else:
+		var stage5_note := " (Requires 10.00Gm Best Alt!)" if b_stage == b_max - 1 else ""
+		_beacon_desc_label.text = "Construct all 5 stages (+50%% Energy per stage) to complete Cosmic Pulse.%s" % stage5_note
+		_beacon_button.text = "BUILD STAGE %d  (%s)" % [b_stage + 1, b_cost_fmt]
+		_beacon_button.disabled = not b_can
+		_beacon_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if b_can else Control.CURSOR_ARROW
+
+	# 6 Cosmic Challenges section
+	var ch_done := int(hud.get("completed_challenge_count", 0))
+	var ch_tot := int(hud.get("total_challenge_count", 6))
+	var active_ch_name := String(hud.get("active_challenge_name", ""))
+	if not active_ch_name.is_empty():
+		_challenges_summary_label.text = "ACTIVE: %s (GOAL %s)  •  %d / %d CLEARED" % [
+			active_ch_name.to_upper(),
+			String(hud.get("active_challenge_target_formatted", "")),
+			ch_done,
+			ch_tot
+		]
+	else:
+		_challenges_summary_label.text = "COSMIC CHALLENGES  •  %d / %d CLEARED" % [ch_done, ch_tot]
+
+	if not challenges.is_empty():
+		_sync_challenge_rows(challenges.size())
+		for i in range(challenges.size()):
+			var c: Dictionary = challenges[i]
+			var row: Dictionary = _challenge_rows[i]
+			var is_done := bool(c.get("completed", false))
+			var is_act := bool(c.get("active", false))
+			row["key"] = String(c.get("key", ""))
+			row["active"] = is_act
+			var style: StyleBoxFlat = row["style"]
+			var name_lbl: Label = row["name_lbl"]
+			var reward_lbl: Label = row["reward_lbl"]
+			var desc_lbl: Label = row["desc_lbl"]
+			var btn: Button = row["btn"]
+			var btn_norm: StyleBoxFlat = row["btn_norm"]
+			var btn_act: StyleBoxFlat = row["btn_act"]
+
+			name_lbl.text = ("★ " if is_done else "") + String(c.get("name", ""))
+			reward_lbl.text = String(c.get("reward_label", ""))
+			desc_lbl.text = String(c.get("description", ""))
+			if is_act:
+				btn.text = "EXIT\nTRIAL"
+				btn.disabled = false
+				btn.add_theme_stylebox_override("normal", btn_act)
+				btn.add_theme_stylebox_override("hover", btn_act)
+				btn.add_theme_stylebox_override("pressed", btn_act)
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+				style.bg_color = Color(0.20, 0.10, 0.26, 0.94)
+				style.border_color = Color(0.96, 0.78, 0.50, 0.90)
+				name_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60, 1.0))
+			elif is_done:
+				btn.text = "DONE ★"
+				btn.disabled = false
+				btn.add_theme_stylebox_override("normal", btn_norm)
+				btn.add_theme_stylebox_override("hover", btn_norm)
+				btn.add_theme_stylebox_override("pressed", btn_norm)
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+				style.bg_color = Color(0.11, 0.14, 0.24, 0.90)
+				style.border_color = Color(0.56, 0.94, 0.80, 0.78)
+				name_lbl.add_theme_color_override("font_color", Color(0.76, 0.98, 0.88, 1.0))
+			else:
+				btn.text = "START\n%s" % String(c.get("target_formatted", ""))
+				btn.disabled = false
+				btn.add_theme_stylebox_override("normal", btn_norm)
+				btn.add_theme_stylebox_override("hover", btn_norm)
+				btn.add_theme_stylebox_override("pressed", btn_norm)
+				btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+				style.bg_color = Color(0.10, 0.05, 0.20, 0.84)
+				style.border_color = Color(0.46, 0.28, 0.64, 0.50)
+				name_lbl.add_theme_color_override("font_color", Color(0.92, 0.88, 1.0, 0.95))
 
 	var unlocked_cnt := int(hud.get("unlocked_milestone_count", 0))
 	var total_cnt := int(hud.get("total_milestone_count", 10))
@@ -1088,6 +1538,26 @@ func get_prestige_cards() -> Array[UpgradeCard]:
 	return _prestige_cards
 
 
+func get_void_relic_cards() -> Array[UpgradeCard]:
+	_ensure_ui()
+	return _void_relic_cards
+
+
+func get_challenge_count() -> int:
+	_ensure_ui()
+	return _challenge_rows.size()
+
+
+func get_cosmic_fold_button() -> Button:
+	_ensure_ui()
+	return _cosmic_fold_button
+
+
+func get_beacon_button() -> Button:
+	_ensure_ui()
+	return _beacon_button
+
+
 func get_milestone_count() -> int:
 	_ensure_ui()
 	return _milestone_rows.size()
@@ -1109,6 +1579,10 @@ func _on_card_purchase_requested(key: String) -> void:
 
 func _on_prestige_card_purchase_requested(key: String) -> void:
 	prestige_upgrade_selected.emit(key)
+
+
+func _on_void_relic_purchase_requested(key: String) -> void:
+	void_relic_selected.emit(key)
 
 
 func _on_prestige_button_pressed() -> void:

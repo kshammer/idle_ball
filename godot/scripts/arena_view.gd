@@ -48,6 +48,7 @@ var _stage_three_active: bool = false
 var _meteor_intensity: float = 0.0
 var _booster_rocket_level: int = 0
 var _orbital_drones_level: int = 0
+var _echo_orb_level: int = 0
 var _sky_rings: Array = []
 
 # World-anchored effects
@@ -183,6 +184,7 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_meteor_intensity = clampf(float(hud.get("meteor_intensity", 0.0)), 0.0, 1.0)
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 		_orbital_drones_level = int(hud.get("orbital_drones_level", 0))
+		_echo_orb_level = int(hud.get("echo_orb_level", 0))
 
 	if dt > 0.0:
 		# Single-state smooth tracking camera: _view_span_m is locked deterministically to
@@ -345,6 +347,16 @@ func add_research_completions(items: Array) -> void:
 		_enqueue_toast(
 			"★ RESEARCH COMPLETE • %s" % r_name,
 			Color(0.48, 0.90, 0.94, 1.0)
+		)
+
+
+func add_challenge_completions(items: Array) -> void:
+	for c in items:
+		var c_name := String(c.get("name", "")).to_upper()
+		var pct := int(c.get("bonus_pct", 35))
+		_enqueue_toast(
+			"★ CHALLENGE CLEARED • %s • +%d%% ENERGY" % [c_name, pct],
+			Color(0.56, 0.96, 0.78, 1.0)
 		)
 
 
@@ -541,6 +553,10 @@ func _draw() -> void:
 
 	# 6. World-anchored tapered vertical orb trail
 	_draw_orb_trail(rect, cx, orb_r)
+
+	# 6b. Translucent pastel Echo Orb companion (unlocked via Cosmic Fold Void Relic)
+	if _echo_orb_level >= 1:
+		_draw_echo_orb(rect, cx, orb_r)
 
 	# 7. Hero Vaporwave Orb with elastic trampoline contact, squash-and-stretch, thrusters, & meteor slipstream
 	if _meteor_intensity > 0.05:
@@ -818,6 +834,30 @@ func _draw_orbital_drones(orb_center: Vector2, orb_r: float) -> void:
 		draw_circle(pos, dr * 1.9, Color(0.50, 0.88, 0.94, 0.18))
 		draw_circle(pos, dr, Color(0.88, 0.56, 0.86, 0.92))
 		draw_circle(pos, dr * 0.48, Color(0.96, 0.98, 1.0, 0.95))
+
+
+func _draw_echo_orb(rect: Rect2, cx: float, orb_r: float) -> void:
+	var echo_alt := _altitude
+	var echo_sag := 0.0
+	var echo_sy := 1.0
+	if _trail_alts.size() >= 8:
+		var sample: Dictionary = _trail_alts[_trail_alts.size() - 8]
+		echo_alt = float(sample.get("alt", _altitude))
+		echo_sag = float(sample.get("sag_px", 0.0))
+		echo_sy = float(sample.get("sy", 1.0))
+	var sway_x := sin(_elapsed * 0.85) * orb_r * 2.35
+	var echo_r := orb_r * 0.72
+	var echo_center := Vector2(
+		cx + sway_x,
+		_alt_to_y(rect, echo_alt) + echo_sag - echo_r * echo_sy
+	)
+	if echo_center.y < rect.position.y - 40.0 or echo_center.y > rect.end.y + 40.0:
+		return
+	draw_circle(echo_center, echo_r * 2.1, Color(0.74, 0.58, 0.98, 0.10))
+	draw_circle(echo_center, echo_r * 1.32, Color(0.56, 0.92, 0.96, 0.18))
+	draw_circle(echo_center, echo_r, Color(0.84, 0.72, 0.99, 0.52))
+	draw_circle(echo_center, echo_r * 0.52, Color(0.98, 0.94, 1.0, 0.68))
+	draw_arc(echo_center, echo_r * 1.05, 0.0, TAU, 28, Color(0.96, 0.84, 0.62, 0.42), 1.4, true)
 
 
 func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
