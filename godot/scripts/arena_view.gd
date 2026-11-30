@@ -153,9 +153,9 @@ func update_state(hud: Dictionary, dt: float) -> void:
 	if dt > 0.0:
 		var prev_cam := _camera_alt_m
 
-		# Steady frame-rate-independent zoom anchored to current run's peak (zero velocity breathing!)
-		var tier_span := maxf(INITIAL_VIEW_SPAN_M, 14.0 + _run_best_altitude * 0.42)
-		var target_span := maxf(tier_span, _altitude * 0.68)
+		# Rock-solid monotonic zoom per run: scales up smoothly as run_best rises and NEVER shrinks
+		# mid-bounce during descent, so ruler scale ticks stay completely steady.
+		var target_span := maxf(INITIAL_VIEW_SPAN_M, _run_best_altitude * 0.72)
 		_view_span_m = lerpf(_view_span_m, target_span, 1.0 - exp(-2.0 * dt))
 
 		# Smooth exponential camera chase with safe screen-band clamp so orb never leaves viewport
@@ -441,9 +441,9 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 	)
 
 	var top_y := rect.position.y + 12.0
-	var bot_y := minf(_ground_anchor_y(rect), rect.position.y + rect.size.y * 0.84)
+	var bot_y := minf(_ground_anchor_y(rect) + 2.0, rect.position.y + rect.size.y * 0.84)
 	var step := _compute_ruler_step(_view_span_m)
-	var alt_min := maxf(step, ceilf(_y_to_alt(rect, bot_y) / step) * step)
+	var alt_min := maxf(0.0, ceilf(_y_to_alt(rect, bot_y) / step) * step)
 	var alt_max := floorf(_y_to_alt(rect, top_y) / step) * step
 	if alt_max < alt_min:
 		return
@@ -456,13 +456,14 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 		guard += 1
 		var y := _alt_to_y(rect, alt)
 		if y >= top_y and y <= bot_y:
-			# Calm low-contrast sky guide hairline
-			draw_line(
-				Vector2(rect.position.x + rect.size.x * 0.14, y),
-				Vector2(right_x - 24.0, y),
-				Color(0.70, 0.62, 0.92, 0.04),
-				1.0
-			)
+			# Calm low-contrast sky guide hairline (skip duplicate line over floor/trampoline at 0m)
+			if alt > 0.01:
+				draw_line(
+					Vector2(rect.position.x + rect.size.x * 0.14, y),
+					Vector2(right_x - 24.0, y),
+					Color(0.70, 0.62, 0.92, 0.04),
+					1.0
+				)
 			# Soft pastel right-edge tick mark
 			draw_line(
 				Vector2(right_x - 18.0, y),

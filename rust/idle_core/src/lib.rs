@@ -85,7 +85,16 @@ impl Simulation {
         let mut auto_pulses = Vec::new();
         if self.upgrades.auto_pulse >= 1 && !self.trampoline_catch.active {
             self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
-            if self.auto_pulse_cooldown <= 0.0 && self.orb.charge >= 1.0 {
+            // Fire Auto-Thruster only while actively climbing (or launching from rest if no trampoline),
+            // so once the orb peaks it drops cleanly back to 0.0m without mid-air stutter hovering.
+            let is_climbing = self.orb.velocity_y > 0.0 || self.orb.rocket_burn_remaining > 0.0;
+            let resting_without_trampoline = self.orb.altitude <= 0.0
+                && self.orb.velocity_y <= 0.0
+                && self.upgrades.trampoline == 0;
+            if self.auto_pulse_cooldown <= 0.0
+                && self.orb.charge >= 1.0
+                && (is_climbing || resting_without_trampoline)
+            {
                 auto_pulses.push(self.fire_pulse(true));
                 self.auto_pulse_cooldown = self
                     .upgrades
@@ -1271,5 +1280,46 @@ mod tests {
             );
             assert!(fall_time < rise_time, "fall should feel faster than rise");
         }
+    }
+
+    #[test]
+    fn auto_pulse_never_stalls_descent_and_always_returns_to_zero() {
+        let mut sim = Simulation::new();
+        seed_energy(&mut sim, 1e8);
+        assert!(sim.buy_upgrade(UpgradeId::Trampoline));
+        assert!(sim.buy_upgrade(UpgradeId::AutoPulse));
+        for _ in 0..8 {
+            assert!(sim.buy_upgrade(UpgradeId::PulseCharge));
+        }
+
+        // Climb past apex and verify zero auto-pulses fire while descending, reaching 0.0m swiftly.
+        let mut peaked = false;
+        let mut descent_time = 0.0_f64;
+        let mut landed = false;
+        for _ in 0..360 {
+            let was_falling = sim.orb().velocity_y < 0.0;
+            let out = sim.step(1.0 / 60.0);
+            if !out.peaks.is_empty() {
+                peaked = true;
+            }
+            if peaked && was_falling {
+                assert!(
+                    out.auto_pulses.is_empty(),
+                    "auto_pulse must not fire during descent"
+                );
+                descent_time += 1.0 / 60.0;
+            }
+            if peaked && !out.landings.is_empty() {
+                landed = true;
+                assert_eq!(sim.orb().altitude, 0.0);
+                break;
+            }
+        }
+        assert!(peaked, "expected orb to reach peak");
+        assert!(landed, "expected orb to return cleanly to 0.0m");
+        assert!(
+            descent_time < 1.6,
+            "expected uninterrupted drop to 0.0m, took {descent_time:.2}s"
+        );
     }
 }
