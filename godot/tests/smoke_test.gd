@@ -107,12 +107,12 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	# 3. Buy "trampoline" -> tap to launch -> assert instant elastic rebound maintaining height %
+	# 3. Buy "trampoline" -> tap to launch -> assert coupled elastic dip & crisp rebound
 	if not _assert_true(_farm_and_buy(sim, "trampoline"), "Expected to afford and buy 'trampoline'"):
 		sim.free()
 		return
 
-	# Launch cleanly with taps so the orb lands on the trampoline and rebounds immediately
+	# Launch cleanly with taps so the orb lands on the trampoline, dips in sync, and rebounds
 	for _t in range(3):
 		sim.tap()
 
@@ -127,11 +127,29 @@ func _run_tests() -> void:
 		sim.free()
 		return
 
-	var launch_hud: Dictionary = sim.get_hud_snapshot()
-	if not _assert_true(float(launch_hud.get("velocity_y", 0.0)) > 0.0, "Expected instant upward rebound velocity_y > 0.0 off trampoline"):
+	# Verify coupled elastic compression (~68ms) where orb bottom stays 1:1 synced with band flex
+	var saw_synced_dip := false
+	var saw_crisp_launch := false
+	for _i in range(15):
+		sim.step_sim(1.0 / 60.0)
+		var c_hud: Dictionary = sim.get_hud_snapshot()
+		var contact := float(c_hud.get("trampoline_contact", 0.0))
+		var flex := float(c_hud.get("trampoline_flex", 0.0))
+		if contact > 0.05:
+			saw_synced_dip = true
+			if not _assert_true(absf(flex - contact) < 0.001, "Expected trampoline_flex (%f) == trampoline_contact (%f) during dip" % [flex, contact]):
+				sim.free()
+				return
+		if saw_synced_dip and float(c_hud.get("velocity_y", 0.0)) > 0.0:
+			saw_crisp_launch = true
+			if not _assert_true(float(c_hud.get("squash_x", 1.0)) < 1.0, "Expected squash_x < 1.0 (vertical stretch) right off trampoline"):
+				sim.free()
+				return
+			break
+	if not _assert_true(saw_synced_dip, "Expected coupled trampoline_contact dip on landing"):
 		sim.free()
 		return
-	if not _assert_true(float(launch_hud.get("squash_x", 1.0)) < 1.0, "Expected squash_x < 1.0 (vertical stretch) right off trampoline"):
+	if not _assert_true(saw_crisp_launch, "Expected crisp upward launch immediately after coupled dip"):
 		sim.free()
 		return
 
@@ -300,13 +318,32 @@ func _run_tests() -> void:
 		return
 
 	var before_energy := float(main_sim.get_hud_snapshot().get("energy", 0.0))
-	main._on_playfield_tapped()
+	for _tap_i in range(4):
+		main._on_playfield_tapped()
 
-	for _f in range(2):
+	var arena_view := main.find_child("ArenaView", true, false) as ArenaView
+	if not _assert_true(arena_view != null, "Could not find ArenaView in main scene"):
+		main.queue_free()
+		return
+
+	# Step through climb and verify camera tracks smoothly and orb NEVER leaves visible playfield!
+	var saw_camera_track := false
+	for _f in range(40):
 		await process_frame
+		var play_rect := arena_view.get_playfield_rect()
+		var orb_y := arena_view.get_orb_screen_y()
+		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield [%f, %f]" % [orb_y, play_rect.position.y, play_rect.end.y]):
+			main.queue_free()
+			return
+		if arena_view.get_camera_altitude() > 0.5:
+			saw_camera_track = true
+
+	if not _assert_true(saw_camera_track, "Expected smooth tracking camera to lift above 0m during 4-tap climb"):
+		main.queue_free()
+		return
 
 	var after_hud: Dictionary = main_sim.get_hud_snapshot()
-	if not _assert_true(float(after_hud.get("altitude", 0.0)) > 0.0, "Expected altitude > 0.0 after _on_playfield_tapped() and 2 frames"):
+	if not _assert_true(float(after_hud.get("altitude", 0.0)) > 0.0, "Expected altitude > 0.0 after _on_playfield_tapped()"):
 		main.queue_free()
 		return
 	if not _assert_true(float(after_hud.get("energy", 0.0)) > before_energy, "Expected energy to increase after _on_playfield_tapped()"):

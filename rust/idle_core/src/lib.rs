@@ -11,14 +11,14 @@ pub use economy::{
 };
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
-    ChamberMode, FALL_GRAVITY_ALTITUDE_SCALE, GRAVITY, LandingEvent, OrbState, PeakEvent,
-    PulseEvent, RISE_GRAVITY_ALTITUDE_SCALE, StepOutput, ZoneUnlockEvent, effective_gravity,
-    launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
+    ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE, LandingEvent,
+    OrbState, PeakEvent, PulseEvent, StepOutput, TRAMPOLINE_CONTACT_DURATION, ZoneUnlockEvent,
+    arc_gravity_for_peak, launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
 };
 pub use save::{SAVE_VERSION, SaveData};
 
 use economy::{PrestigeUpgradeState, RollingEps, UpgradeState};
-use physics::{SkyClimbParams, step_sky_climb};
+use physics::{SkyClimbParams, TrampolineContactState, release_trampoline_contact, step_sky_climb};
 
 /// Pure-Rust simulation facade for the Cosmic Pulse unlimited-sky vertical bounce idle game.
 #[derive(Debug, Clone)]
@@ -35,6 +35,8 @@ pub struct Simulation {
     prestige_upgrades: PrestigeUpgradeState,
     orb: OrbState,
     eps: RollingEps,
+    arc_gravity: f64,
+    trampoline_contact: TrampolineContactState,
     trampoline_flex: f32,
     trampoline_flex_vel: f32,
     peak_emitted_this_arc: bool,
@@ -60,6 +62,8 @@ impl Simulation {
             prestige_upgrades: PrestigeUpgradeState::default(),
             orb: OrbState::default(),
             eps: RollingEps::default(),
+            arc_gravity: GRAVITY,
+            trampoline_contact: TrampolineContactState::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
             peak_emitted_this_arc: false,
@@ -84,9 +88,12 @@ impl Simulation {
         if self.upgrades.auto_pulse >= 1 {
             self.auto_pulse_cooldown = (self.auto_pulse_cooldown - dt as f64).max(0.0);
             // Fire Auto-Thruster while actively climbing OR when settled at rest at 0.0m,
-            // so once the orb peaks it drops cleanly back to 0.0m without mid-air stutter hovering.
-            let is_climbing = self.orb.velocity_y > 0.0 || self.orb.rocket_burn_remaining > 0.0;
-            let resting_at_ground = self.orb.altitude <= 0.0 && self.orb.velocity_y <= 0.0;
+            // waiting for any active trampoline elastic contact to finish launching first.
+            let in_contact = self.trampoline_contact.is_active();
+            let is_climbing =
+                !in_contact && (self.orb.velocity_y > 0.0 || self.orb.rocket_burn_remaining > 0.0);
+            let resting_at_ground =
+                !in_contact && self.orb.altitude <= 0.0 && self.orb.velocity_y <= 0.0;
             if self.auto_pulse_cooldown <= 0.0
                 && self.orb.charge >= 1.0
                 && (is_climbing || resting_at_ground)
@@ -116,6 +123,8 @@ impl Simulation {
                 &mut self.orb,
                 dt,
                 params,
+                &mut self.arc_gravity,
+                &mut self.trampoline_contact,
                 &mut self.peak_emitted_this_arc,
                 &mut self.arc_beat_record,
                 &mut self.trampoline_flex,
@@ -162,14 +171,34 @@ impl Simulation {
     }
 
     fn fire_pulse(&mut self, is_auto: bool) -> PulseEvent {
+        // If the player taps during the brief trampoline compression dip, immediately release
+        // the trampoline launch so the manual boost stacks cleanly on top of the rebound!
+        if self.trampoline_contact.is_active() {
+            release_trampoline_contact(
+                &mut self.orb,
+                &mut self.trampoline_contact,
+                &mut self.arc_gravity,
+                &mut self.trampoline_flex,
+                &mut self.trampoline_flex_vel,
+            );
+        }
+
         self.orb.charge = (self.orb.charge - 1.0).max(0.0);
         let warp_mult = self.prestige_upgrades.warp_thrust_mult();
         let thrust = self.upgrades.tap_launch_speed(warp_mult);
         if self.orb.velocity_y <= 0.0 {
             self.orb.velocity_y = thrust;
             self.orb.squash_x = 0.72;
+            if self.orb.altitude <= 0.01 {
+                let target_peak = peak_altitude_for_launch_speed(thrust);
+                self.arc_gravity = arc_gravity_for_peak(target_peak);
+            }
         } else {
             self.orb.velocity_y += thrust * 0.68;
+            if self.orb.altitude <= 0.01 {
+                let target_peak = peak_altitude_for_launch_speed(self.orb.velocity_y);
+                self.arc_gravity = self.arc_gravity.max(arc_gravity_for_peak(target_peak));
+            }
         }
 
         if self.upgrades.booster_rocket >= 1
@@ -266,6 +295,8 @@ impl Simulation {
         self.run_best_altitude = 0.0;
         self.upgrades = UpgradeState::default();
         self.eps = RollingEps::default();
+        self.arc_gravity = GRAVITY;
+        self.trampoline_contact = TrampolineContactState::default();
         self.trampoline_flex = 0.0;
         self.trampoline_flex_vel = 0.0;
         self.peak_emitted_this_arc = false;
@@ -504,6 +535,8 @@ impl Simulation {
                 meteor_intensity: 0.0,
             },
             eps: RollingEps::default(),
+            arc_gravity: GRAVITY,
+            trampoline_contact: TrampolineContactState::default(),
             trampoline_flex: 0.0,
             trampoline_flex_vel: 0.0,
             peak_emitted_this_arc: false,
@@ -717,12 +750,13 @@ mod tests {
             assert!(sim.tap().succeeded);
         }
 
-        let mut saw_positive_flex = false;
+        let mut saw_coupled_contact = false;
         let mut saw_negative_flex = false;
         let mut saw_positive_eps = false;
         let mut rebound_peaks = Vec::new();
-        let mut checked_instant_rebound = false;
-        for _ in 0..1800 {
+        let mut first_impact_speed = 0.0_f64;
+        let mut saw_post_contact_launch = false;
+        for _ in 0..2400 {
             let out = sim.step(1.0 / 60.0);
             if sim.energy_per_sec() > 0.0 {
                 saw_positive_eps = true;
@@ -730,44 +764,90 @@ mod tests {
             if !out.landings.is_empty() {
                 assert!(out.landings[0].used_trampoline);
                 rebound_peaks.push(out.landings[0].peak_altitude);
-                if !checked_instant_rebound {
-                    checked_instant_rebound = true;
-                    // Instant elastic rebound with zero dead-stop pause!
-                    assert!(
-                        sim.orb().velocity_y > 0.0,
-                        "expected instant upward rebound velocity on landing"
-                    );
-                    assert!(
-                        sim.orb().squash_x < 1.0,
-                        "expected crisp vertical stretch right off trampoline"
-                    );
+                if first_impact_speed == 0.0 {
+                    first_impact_speed = out.landings[0].impact_speed;
                 }
             }
+            let contact = sim.orb().trampoline_contact;
             let flex = sim.trampoline_flex();
-            if flex > 0.05 {
-                saw_positive_flex = true;
+            if contact > 0.05 {
+                saw_coupled_contact = true;
+                // Orb bottom must remain 1:1 synced with the trampoline band midpoint during contact!
+                assert!(
+                    (flex - contact).abs() < 1e-5,
+                    "trampoline_flex ({flex}) must equal orb.trampoline_contact ({contact}) during dip"
+                );
+                assert!(
+                    sim.orb().squash_x > 1.0,
+                    "expected horizontal squash during trampoline compression"
+                );
+            }
+            if saw_coupled_contact && !saw_post_contact_launch && sim.orb().velocity_y > 0.0 {
+                saw_post_contact_launch = true;
+                // With symmetric parabolic gravity, 72% height retention gives >= 80% of impact speed!
+                assert!(
+                    sim.orb().velocity_y >= first_impact_speed * 0.80,
+                    "expected snappy elastic rebound speed >= 80% of impact ({:.1} vs {:.1})",
+                    sim.orb().velocity_y,
+                    first_impact_speed
+                );
+                assert!(
+                    sim.orb().squash_x < 1.0,
+                    "expected crisp vertical stretch right off trampoline"
+                );
             }
             if flex < -0.001 {
                 saw_negative_flex = true;
             }
         }
 
+        assert!(saw_coupled_contact, "expected coupled elastic contact dip");
+        assert!(
+            saw_post_contact_launch,
+            "expected crisp upward launch after coupled dip"
+        );
         assert!(rebound_peaks.len() >= 6, "expected chain of repeat bounces");
         // Second bounce peak should be ~72% of first bounce peak.
         let ratio = rebound_peaks[1] / rebound_peaks[0];
         assert!(
-            (ratio - 0.72).abs() < 0.03,
+            (ratio - 0.72).abs() < 0.02,
             "expected ~72% retained bounce height, got {:.3} ({:.2}m -> {:.2}m)",
             ratio,
             rebound_peaks[0],
             rebound_peaks[1]
         );
-        assert!(saw_positive_flex);
         assert!(saw_negative_flex);
         assert!(saw_positive_eps);
         // After decaying below MIN_REBOUND_HEIGHT_M, settles cleanly back at 0.0m.
         assert_eq!(sim.orb().altitude, 0.0);
         assert_eq!(sim.orb().velocity_y, 0.0);
+
+        // Verify tapping mid-contact immediately releases the trampoline rebound and stacks on top.
+        let mut sim_tap = Simulation::new();
+        seed_energy(&mut sim_tap, 20.0);
+        assert!(sim_tap.buy_upgrade(UpgradeId::Trampoline));
+        for _ in 0..4 {
+            assert!(sim_tap.tap().succeeded);
+        }
+        let mut tapped_in_contact = false;
+        for _ in 0..400 {
+            sim_tap.step(1.0 / 60.0);
+            if sim_tap.orb().trampoline_contact > 0.05 {
+                let p = sim_tap.tap();
+                assert!(p.succeeded);
+                assert_eq!(sim_tap.orb().trampoline_contact, 0.0);
+                assert!(
+                    sim_tap.orb().velocity_y > 40.0,
+                    "expected tap during contact to stack on top of trampoline rebound"
+                );
+                tapped_in_contact = true;
+                break;
+            }
+        }
+        assert!(
+            tapped_in_contact,
+            "expected to catch orb during trampoline contact"
+        );
     }
 
     #[test]
@@ -1140,64 +1220,81 @@ mod tests {
     }
 
     #[test]
-    fn fall_gravity_scales_with_altitude_for_snappy_high_drops() {
-        // Both rising and falling gravity scale with altitude, with falling stronger than rising.
-        assert!(effective_gravity(100.0, 10.0) > GRAVITY);
-        assert!(effective_gravity(100.0, -10.0) > effective_gravity(100.0, 10.0));
-        assert!(effective_gravity(10.0, 0.0) > GRAVITY);
-        assert!(effective_gravity(100.0, -5.0) > effective_gravity(10.0, -5.0));
+    fn symmetric_parabolic_gravity_scales_air_time_smoothly() {
+        // Arc gravity stays symmetric per bounce and increases gently with peak altitude.
+        assert_eq!(arc_gravity_for_peak(0.0), GRAVITY);
+        assert!(arc_gravity_for_peak(100.0) > GRAVITY);
+        assert!(arc_gravity_for_peak(1_000.0) > arc_gravity_for_peak(100.0));
 
-        // Verify analytical peak <-> launch speed inverse.
-        for target_peak in [4.0_f64, 25.0_f64, 250.0_f64, 5_000.0_f64] {
+        // Verify exact analytical peak <-> launch speed inverse.
+        for target_peak in [4.0_f64, 25.0_f64, 250.0_f64, 5_000.0_f64, 1_000_000.0_f64] {
             let v = launch_speed_for_peak_altitude(target_peak);
             let h = peak_altitude_for_launch_speed(v);
-            assert!((h - target_peak).abs() < 1e-6);
+            assert!(
+                (h - target_peak).abs() < 1e-6 * target_peak.max(1.0),
+                "peak inverse mismatch for {target_peak}: got {h}"
+            );
         }
 
-        // Verify air time genuinely scales UP with bounce height (higher = longer hang time),
-        // while falling still feels faster than rising and stays brisk at km+ altitudes.
+        // Verify clean symmetric parabolic arcs (rise_time ≈ fall_time, impact_speed ≈ launch_speed)
+        // and air time genuinely growing with bounce height while staying brisk at km+ altitudes.
         let mut total_times = Vec::new();
         for target_peak in [10.0_f64, 200.0_f64, 2_000.0_f64] {
             let mut sim = Simulation::new();
-            sim.orb.velocity_y = launch_speed_for_peak_altitude(target_peak);
+            let launch_v = launch_speed_for_peak_altitude(target_peak);
+            sim.orb.velocity_y = launch_v;
+            sim.arc_gravity = arc_gravity_for_peak(target_peak);
 
             let mut rise_time = 0.0_f64;
             let mut total_time = 0.0_f64;
             let mut peaked = false;
-            let mut landed = false;
-            while total_time < 12.0 {
+            let mut landing_ev = None;
+            while total_time < 15.0 {
                 let out = sim.step(1.0 / 60.0);
                 total_time += 1.0 / 60.0;
                 if !peaked && !out.peaks.is_empty() {
                     peaked = true;
                     rise_time = total_time;
                 }
-                if !out.landings.is_empty() {
-                    landed = true;
+                if let Some(ev) = out.landings.first() {
+                    landing_ev = Some(*ev);
                     break;
                 }
             }
             assert!(peaked, "expected peak at {target_peak}m");
-            assert!(landed, "expected landing from {target_peak}m within 12.0s");
+            let ev = landing_ev.expect("expected landing within 15s");
+            assert!(
+                (ev.peak_altitude - target_peak).abs() / target_peak < 0.01,
+                "expected peak ~{target_peak}m, got {:.2}m",
+                ev.peak_altitude
+            );
+            assert!(
+                (ev.impact_speed - launch_v).abs() / launch_v < 0.02,
+                "expected symmetric impact speed ~{launch_v:.1}, got {:.1}",
+                ev.impact_speed
+            );
             let fall_time = total_time - rise_time;
-            assert!(fall_time < rise_time, "fall should feel faster than rise");
+            assert!(
+                (fall_time - rise_time).abs() < 0.08,
+                "expected symmetric parabolic rise ({rise_time:.2}s) & fall ({fall_time:.2}s)"
+            );
             total_times.push(total_time);
         }
         assert!(
-            total_times[1] > total_times[0] * 1.4,
-            "expected 200m air time ({:.2}s) significantly longer than 10m ({:.2}s)",
+            total_times[1] > total_times[0] * 2.0,
+            "expected 200m air time ({:.2}s) > 2x 10m ({:.2}s)",
             total_times[1],
             total_times[0]
         );
         assert!(
-            total_times[2] > total_times[1] * 1.25,
-            "expected 2000m air time ({:.2}s) longer than 200m ({:.2}s)",
+            total_times[2] > total_times[1] * 1.5,
+            "expected 2000m air time ({:.2}s) > 1.5x 200m ({:.2}s)",
             total_times[2],
             total_times[1]
         );
         assert!(
-            total_times[2] < 8.5,
-            "expected 2000m bounce still brisk (<8.5s), took {:.2}s",
+            total_times[2] < 12.0,
+            "expected 2000m bounce still brisk (<12.0s), took {:.2}s",
             total_times[2]
         );
     }

@@ -11,8 +11,11 @@ const MAX_LANDING_RIPPLES := 16
 const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
-const TRAMPOLINE_SAG_PX := 68.0
+const TRAMPOLINE_SAG_PX := 64.0
 const INITIAL_VIEW_SPAN_M := 18.0
+const CAM_TARGET_FRAC := 0.56
+const CAM_TOP_MARGIN_FRAC := 0.84
+const CAM_BOT_MARGIN_FRAC := 0.14
 
 # Camera & sky state
 var _camera_alt_m: float = 0.0
@@ -28,6 +31,7 @@ var _max_charge: int = 4
 var _best_altitude: float = 0.0
 var _run_best_altitude: float = 0.0
 var _best_altitude_text: String = "0.0m"
+var _run_best_altitude_text: String = "0.0m"
 var _flash: float = 0.0
 var _boost: float = 0.0
 var _trampoline_level: int = 0
@@ -98,6 +102,20 @@ func get_parallax_scroll() -> float:
 	return _parallax_scroll
 
 
+func get_view_span() -> float:
+	return _view_span_m
+
+
+func get_orb_screen_y() -> float:
+	var rect := get_playfield_rect()
+	var min_dim := minf(rect.size.x, rect.size.y)
+	var orb_r := clampf(min_dim * 0.040, 16.0, 34.0)
+	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var sx := clampf(_squash_x, 0.66, 1.48)
+	var sy := 1.0 / sx
+	return _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy
+
+
 func _gui_input(event: InputEvent) -> void:
 	# Skip synthetic mouse<->touch emulation events (device == -1) to prevent double triggers.
 	if event.device == -1:
@@ -139,6 +157,7 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_best_altitude = float(hud.get("best_altitude", 0.0))
 		_run_best_altitude = float(hud.get("run_best_altitude", _best_altitude))
 		_best_altitude_text = String(hud.get("best_altitude_formatted", "0.0m"))
+		_run_best_altitude_text = String(hud.get("run_best_altitude_formatted", _best_altitude_text))
 		_flash = clampf(float(hud.get("flash", 0.0)), 0.0, 1.0)
 		_boost = clampf(float(hud.get("boost", 0.0)), 0.0, 2.0)
 		_trampoline_level = int(hud.get("trampoline_level", 0))
@@ -151,13 +170,25 @@ func update_state(hud: Dictionary, dt: float) -> void:
 		_booster_rocket_level = int(hud.get("booster_rocket_level", 0))
 
 	if dt > 0.0:
-		# Stationary ground-anchored frame (zero up/down camera bobbing -> zero motion sickness!):
-		# Trampoline stays rock-solid at 0m on the bottom while the frame smoothly expands to fit
-		# your highest altitude cleanly from 0m to the top of the playfield.
-		var target_span := maxf(INITIAL_VIEW_SPAN_M, maxf(_run_best_altitude, _altitude) * 1.15)
-		_view_span_m = lerpf(_view_span_m, target_span, 1.0 - exp(-2.2 * dt))
-		_camera_alt_m = 0.0
-		_parallax_scroll = 0.0
+		# Smooth altitude-only scale window (no velocity coupling -> zero accordion zoom!)
+		var target_span := INITIAL_VIEW_SPAN_M * (1.0 + pow(maxf(_altitude, 0.0) / 22.0, 0.78))
+		var prev_cam_alt := _camera_alt_m
+		var span_blend := 1.0 - exp(-6.5 * dt)
+		_view_span_m = exp(lerpf(log(maxf(_view_span_m, 1.0)), log(maxf(target_span, 1.0)), span_blend))
+
+		# Smooth tracking camera: anchored solidly at 0m near the trampoline, smoothly follows the orb
+		# up and down with hard framing bounds so the orb can NEVER leave the playfield.
+		var target_cam_alt := maxf(0.0, _altitude - _view_span_m * CAM_TARGET_FRAC)
+		var cam_blend := 1.0 - exp(-11.0 * dt)
+		_camera_alt_m = lerpf(_camera_alt_m, target_cam_alt, cam_blend)
+
+		var min_cam_for_top := maxf(0.0, _altitude - _view_span_m * CAM_TOP_MARGIN_FRAC)
+		var max_cam_for_bot := maxf(0.0, _altitude - _view_span_m * CAM_BOT_MARGIN_FRAC)
+		_camera_alt_m = clampf(_camera_alt_m, min_cam_for_top, max_cam_for_bot)
+
+		# Calm, speed-capped parallax scroll for distant stars only (horizon/sun/grid stay stationary)
+		var delta_screens := (_camera_alt_m - prev_cam_alt) / maxf(_view_span_m, 1.0)
+		_parallax_scroll += clampf(delta_screens, -1.8 * dt, 1.8 * dt)
 
 		if _has_tapped and _hint_alpha > 0.0:
 			_hint_alpha = maxf(0.0, _hint_alpha - dt * 2.0)
@@ -319,11 +350,11 @@ func _spawn_popup(
 
 
 func _ground_anchor_y(rect: Rect2) -> float:
-	return rect.position.y + rect.size.y * 0.77
+	return rect.position.y + rect.size.y * 0.78
 
 
 func _px_per_meter(rect: Rect2) -> float:
-	return (rect.size.y * 0.70) / maxf(_view_span_m, 1.0)
+	return (rect.size.y * 0.68) / maxf(_view_span_m, 1.0)
 
 
 func _alt_to_y(rect: Rect2, alt_m: float) -> float:
@@ -478,31 +509,56 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 
 
 func _draw_best_record_line(rect: Rect2, font: Font, min_dim: float) -> void:
-	if _best_altitude < 1.0:
-		return
-	var best_y := _alt_to_y(rect, _best_altitude)
-	if best_y < rect.position.y + 8.0 or best_y > rect.position.y + rect.size.y * 0.85:
+	if _run_best_altitude >= 1.0:
+		_draw_altitude_marker_line(
+			rect,
+			font,
+			min_dim,
+			_run_best_altitude,
+			"BEST " + _run_best_altitude_text,
+			Color(0.96, 0.78, 0.50, 1.0)
+		)
+	if _best_altitude >= 1.0 and _best_altitude > _run_best_altitude + 1.0:
+		_draw_altitude_marker_line(
+			rect,
+			font,
+			min_dim,
+			_best_altitude,
+			"RECORD " + _best_altitude_text,
+			Color(0.92, 0.56, 0.84, 1.0)
+		)
+
+
+func _draw_altitude_marker_line(
+	rect: Rect2,
+	font: Font,
+	min_dim: float,
+	alt_m: float,
+	tag: String,
+	tint: Color
+) -> void:
+	var marker_y := _alt_to_y(rect, alt_m)
+	if marker_y < rect.position.y + 12.0 or marker_y > rect.position.y + rect.size.y * 0.84:
 		return
 
 	var lx := rect.position.x + rect.size.x * 0.06
 	var rx := rect.position.x + rect.size.x * 0.90
-	var gold_glow := Color(0.96, 0.78, 0.50, 0.14)
-	var gold_line := Color(0.96, 0.78, 0.50, 0.62)
+	var glow_col := Color(tint.r, tint.g, tint.b, 0.14)
+	var line_col := Color(tint.r, tint.g, tint.b, 0.62)
 
-	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_glow, 5.0, true)
-	draw_line(Vector2(lx, best_y), Vector2(rx, best_y), gold_line, 1.8, true)
+	draw_line(Vector2(lx, marker_y), Vector2(rx, marker_y), glow_col, 5.0, true)
+	draw_line(Vector2(lx, marker_y), Vector2(rx, marker_y), line_col, 1.8, true)
 
 	if font != null:
-		var tag := "BEST " + _best_altitude_text
 		var font_sz := clampi(int(round(min_dim * 0.023)), 14, 20)
 		draw_string(
 			font,
-			Vector2(lx + 4.0, best_y - 7.0),
+			Vector2(lx + 4.0, marker_y - 7.0),
 			tag,
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			font_sz,
-			Color(0.98, 0.84, 0.58, 0.84)
+			Color(tint.r, tint.g, tint.b, 0.86)
 		)
 
 
@@ -529,15 +585,16 @@ func _draw_floor_bar(rect: Rect2, ground_y: float) -> void:
 func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -> void:
 	var left_x := rect.position.x + rect.size.x * 0.14
 	var right_x := rect.position.x + rect.size.x * 0.86
-	var post_h := maxf(108.0, rect.size.y * 0.074)
+	var post_h := clampf(rect.size.y * 0.068, 64.0, 96.0)
 	var left_top := Vector2(left_x, ground_y)
 	var right_top := Vector2(right_x, ground_y)
 	var left_base := Vector2(left_x, ground_y + post_h)
 	var right_base := Vector2(right_x, ground_y + post_h)
 	var impact := _floor_impact_glow
 
-	# Prevent upward recoil bulge from ever poking above the bottom of the orb at high zoom scales
-	var raw_sag_px := clampf(_trampoline_flex, -0.55, 1.50) * TRAMPOLINE_SAG_PX
+	# During coupled contact _trampoline_flex == _trampoline_contact so the band midpoint stays
+	# glued 1:1 to orb_bottom_y; after launch, clamp upward ring-out so it never pokes through the orb.
+	var raw_sag_px := clampf(_trampoline_flex, -0.45, 1.50) * TRAMPOLINE_SAG_PX
 	var sag_px := maxf(raw_sag_px, orb_bottom_y - ground_y) if raw_sag_px < 0.0 else raw_sag_px
 	var ctrl := Vector2((left_x + right_x) * 0.5, ground_y + sag_px * 2.0)
 

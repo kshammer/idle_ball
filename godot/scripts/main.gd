@@ -532,17 +532,21 @@ func _process(delta: float) -> void:
 func _sync_backdrop_uniforms(hud: Dictionary = {}, dt: float = 0.0) -> void:
 	if _backdrop_mat == null:
 		return
-	# Completely stationary backdrop (zero bobbing, zero scrolling) — only gently deepens its
-	# twilight palette when you unlock a higher Sky Zone!
+	# Eye-comfort backdrop: horizon, sun, and perspective floor grid stay completely stationary
+	# (ground_screens = 0.0 -> zero vertical bobbing or motion sickness), while the twilight sky
+	# gently deepens with live altitude and distant pastel stars drift subtly with the camera.
+	var live_alt := maxf(float(hud.get("altitude", 0.0)), 0.0)
+	var alt_mood := clampf(log(1.0 + live_alt / 25.0) / log(1.0 + 1000000.0 / 25.0), 0.0, 1.0)
 	var zone_idx := int(hud.get("zone_index", 0))
-	var target_mood := clampf(float(zone_idx) / 8.0, 0.0, 1.0)
+	var zone_floor := clampf(float(zone_idx) / 8.0, 0.0, 1.0) * 0.35
+	var target_mood := clampf(maxf(alt_mood, zone_floor), 0.0, 1.0)
 	if dt <= 0.0:
 		_zone_mood = target_mood
 	else:
-		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-1.2 * dt))
+		_zone_mood = lerpf(_zone_mood, target_mood, 1.0 - exp(-2.2 * dt))
 	_backdrop_mat.set_shader_parameter("altitude_norm", _zone_mood)
 	_backdrop_mat.set_shader_parameter("ground_screens", 0.0)
-	_backdrop_mat.set_shader_parameter("parallax_scroll", 0.0)
+	_backdrop_mat.set_shader_parameter("parallax_scroll", _arena.get_parallax_scroll() if _arena != null else 0.0)
 
 
 func _refresh_ui(hud: Dictionary = {}) -> void:
