@@ -9,7 +9,9 @@ const FONT_SUBTITLE := 26
 const FONT_BODY := 24
 const FONT_CAPTION := 22
 
-static var _base_font: Font = null
+static var _base_font_regular: Font = null
+static var _base_font_semibold: Font = null
+static var _base_font_bold: Font = null
 static var _font_regular: FontVariation = null
 static var _font_semibold: FontVariation = null
 static var _font_bold: FontVariation = null
@@ -18,9 +20,7 @@ static var _font_bold_tracked: FontVariation = null
 static var _slider_grabber_cache: Dictionary = {}
 
 
-static func _get_base_font() -> Font:
-	if _base_font != null:
-		return _base_font
+static func _make_system_font(weight: int) -> Font:
 	var sys := SystemFont.new()
 	sys.font_names = PackedStringArray([
 		"SF Pro Rounded",
@@ -33,14 +33,30 @@ static func _get_base_font() -> Font:
 		"Liberation Sans",
 		"sans-serif",
 	])
-	sys.font_weight = 400
-	sys.multichannel_signed_distance_field = true
+	# Use real OS font weights (400 / 600 / 700) with standard FreeType rasterization
+	# rather than MSDF + synthetic variation_embolden, which creates self-intersecting
+	# contours and punches corrupted missing chunks out of large score digits.
+	sys.font_weight = weight
+	sys.multichannel_signed_distance_field = false
 	sys.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 	sys.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
 	if ThemeDB.fallback_font != null:
 		sys.fallbacks = [ThemeDB.fallback_font]
-	_base_font = sys
-	return _base_font
+	return sys
+
+
+static func _get_base_font(weight: int) -> Font:
+	if weight >= 700:
+		if _base_font_bold == null:
+			_base_font_bold = _make_system_font(700)
+		return _base_font_bold
+	if weight >= 600:
+		if _base_font_semibold == null:
+			_base_font_semibold = _make_system_font(600)
+		return _base_font_semibold
+	if _base_font_regular == null:
+		_base_font_regular = _make_system_font(400)
+	return _base_font_regular
 
 
 static func _tabular_features() -> Dictionary:
@@ -50,10 +66,9 @@ static func _tabular_features() -> Dictionary:
 	return {ts.name_to_tag("tnum"): 1}
 
 
-static func _make_variation(embolden: float, spacing: int) -> FontVariation:
+static func _make_variation(weight: int, spacing: int) -> FontVariation:
 	var fv := FontVariation.new()
-	fv.base_font = _get_base_font()
-	fv.variation_embolden = embolden
+	fv.base_font = _get_base_font(weight)
 	if spacing != 0:
 		fv.spacing_glyph = spacing
 	# Tabular (fixed-width) digits so live counters never jitter sideways as values change.
@@ -63,31 +78,31 @@ static func _make_variation(embolden: float, spacing: int) -> FontVariation:
 
 static func get_font_regular() -> Font:
 	if _font_regular == null:
-		_font_regular = _make_variation(0.0, 0)
+		_font_regular = _make_variation(400, 0)
 	return _font_regular
 
 
 static func get_font_semibold() -> Font:
 	if _font_semibold == null:
-		_font_semibold = _make_variation(0.25, 0)
+		_font_semibold = _make_variation(600, 0)
 	return _font_semibold
 
 
 static func get_font_bold() -> Font:
 	if _font_bold == null:
-		_font_bold = _make_variation(0.45, 0)
+		_font_bold = _make_variation(700, 0)
 	return _font_bold
 
 
 static func get_font_tracked() -> Font:
 	if _font_tracked == null:
-		_font_tracked = _make_variation(0.25, 4)
+		_font_tracked = _make_variation(600, 4)
 	return _font_tracked
 
 
 static func get_font_bold_tracked() -> Font:
 	if _font_bold_tracked == null:
-		_font_bold_tracked = _make_variation(0.45, 4)
+		_font_bold_tracked = _make_variation(700, 4)
 	return _font_bold_tracked
 
 
