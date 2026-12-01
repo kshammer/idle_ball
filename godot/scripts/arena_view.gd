@@ -14,18 +14,18 @@ const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 58.0
-const INITIAL_VIEW_SPAN_M := 20.0
-# Calm Sky-Follow Camera: follows the orb smoothly up into the sky (leaving the ground
-# behind so rings/gates scroll past without compressing the middle) while locking
-# _view_span_m per climb tier (~2.4 screens per arc) so zoom NEVER pumps on bounces.
+const INITIAL_VIEW_SPAN_M := 24.0
+# Non-compressing Logarithmic-Sky Camera:
+# Visual height u(alt) = LOG_KNEE_M * ln(1 + alt / LOG_KNEE_M) is nearly 1:1 linear
+# near the trampoline (0..20m) and adds a constant ~1.92 screens per 10x altitude decade
+# above 20m. Because VIEW_SPAN_VIS is fixed forever (zero zoom-out!), Sky Rings, Zone Gates,
+# Aurora Updrafts, and the trampoline NEVER compress or pile up at higher levels.
+const LOG_KNEE_M := 20.0
+const VIEW_SPAN_VIS := 24.0
 const CAM_TARGET_FRAC := 0.50
 const CAM_TOP_MARGIN_FRAC := 0.80
 const CAM_BOT_MARGIN_FRAC := 0.16
-const CAM_FOLLOW_RATE := 9.0
-const FOLLOW_SCREENS_PER_ARC := 1.75
-const BREAKOUT_SCREENS_LIMIT := 3.0
-const SPAN_TWEEN_SECS := 1.4
-const SPAN_LOW_ARCS_BEFORE_ZOOM_IN := 3
+const CAM_FOLLOW_RATE := 12.0
 const CALM_IDLE_SECS := 20.0
 const ZONE_GATE_THRESHOLDS := [
 	{"alt": 50.0, "label": "▲ SUNSET CLOUDLINE • 50m", "color": Color(0.96, 0.72, 0.78, 1.0)},
@@ -46,17 +46,10 @@ const AURORA_UPDRAFT_BANDS := [
 	[450000.0, 620000.0],
 ]
 
-# Camera & sky state (ground-anchored steady-window adaptive envelope — zero bounce pumping!)
+# Camera & sky state (fixed-scale logarithmic sky projection — zero compression, zero zoom-pumping!)
+var _camera_vis: float = 0.0
 var _camera_alt_m: float = 0.0
-var _view_span_m: float = INITIAL_VIEW_SPAN_M
-var _envelope_alt_m: float = INITIAL_VIEW_SPAN_M
-var _low_arc_hold_secs: float = 0.0
-var _current_arc_peak_m: float = 0.0
-var _recent_peak_m: float = 0.0
-var _span_from: float = INITIAL_VIEW_SPAN_M
-var _span_to: float = INITIAL_VIEW_SPAN_M
-var _span_tween_t: float = 1.0
-var _low_arc_count: int = 0
+var _view_span_m: float = VIEW_SPAN_VIS
 var _contact_vis: float = 0.0
 var _flex_vis: float = 0.0
 var _squash_vis: float = 1.0
@@ -277,24 +270,8 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
 	if dt > 0.0:
-		# Calm Sky-Follow Camera: _view_span_m stays locked during each arc (zero zoom
-		# pumping or middle compression!), while _camera_alt_m glides up with the orb.
-		_current_arc_peak_m = maxf(_current_arc_peak_m, _altitude)
-		if _altitude <= 0.05 and _current_arc_peak_m > 0.5:
-			_recent_peak_m = _current_arc_peak_m
-			_current_arc_peak_m = 0.0
-			var desired_span := maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m / FOLLOW_SCREENS_PER_ARC)
-			if desired_span > _span_to * 1.15:
-				_start_span_tween(desired_span)
-				_low_arc_count = 0
-			elif desired_span < _span_to * 0.45:
-				_low_arc_count += 1
-				if _low_arc_count >= SPAN_LOW_ARCS_BEFORE_ZOOM_IN:
-					_start_span_tween(desired_span)
-					_low_arc_count = 0
-			else:
-				_low_arc_count = 0
-
+		# Non-compressing Logarithmic-Sky Camera: fixed visual scale (VIEW_SPAN_VIS) forever —
+		# zero zoom-pumping and zero compression of lower Sky Rings, Zone Gates, or Updrafts!
 		_update_sky_follow_camera(dt)
 
 		# Coupled 1:1 elastic trampoline stretch (the Rust physics contact already uses a
@@ -338,38 +315,25 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 	queue_redraw()
 
 
-func _start_span_tween(target: float) -> void:
-	_span_from = _view_span_m
-	_span_to = maxf(INITIAL_VIEW_SPAN_M, target)
-	_span_tween_t = 0.0
+func _alt_to_vis(alt_m: float) -> float:
+	return LOG_KNEE_M * log(1.0 + maxf(alt_m, 0.0) / LOG_KNEE_M)
+
+
+func _vis_to_alt(vis: float) -> float:
+	return LOG_KNEE_M * (exp(maxf(vis, 0.0) / LOG_KNEE_M) - 1.0)
 
 
 func _update_sky_follow_camera(dt: float) -> void:
-	# Only widen scale mid-flight on a huge breakout climb (>3.8 screens) so scroll speed
-	# stays calm and readable; NEVER shrink _view_span_m while airborne (zero zoom-pumping!).
-	if _altitude > _span_to * BREAKOUT_SCREENS_LIMIT:
-		var breakout_span := maxf(INITIAL_VIEW_SPAN_M, _altitude / 3.0)
-		if _span_tween_t >= 1.0 or breakout_span > _span_to * 1.4:
-			_start_span_tween(breakout_span)
-			_low_arc_count = 0
-
-	if _span_tween_t < 1.0:
-		_span_tween_t = minf(1.0, _span_tween_t + dt / SPAN_TWEEN_SECS)
-		var s := _span_tween_t * _span_tween_t * _span_tween_t * (_span_tween_t * (_span_tween_t * 6.0 - 15.0) + 10.0)
-		_view_span_m = exp(lerpf(log(maxf(_span_from, 1.0)), log(maxf(_span_to, 1.0)), s))
-	else:
-		_view_span_m = _span_to
-	_envelope_alt_m = _view_span_m
-
-	# Smoothly glide the camera upward with the orb once it passes ~52% playfield height,
-	# keeping the orb comfortably centered while rings/gates scroll cleanly past.
-	var target_cam := maxf(0.0, _altitude - CAM_TARGET_FRAC * _view_span_m)
+	_view_span_m = VIEW_SPAN_VIS
+	var orb_vis := _alt_to_vis(_altitude)
+	var target_vis := maxf(0.0, orb_vis - CAM_TARGET_FRAC * VIEW_SPAN_VIS)
 	var cam_blend := 1.0 - exp(-CAM_FOLLOW_RATE * dt)
-	_camera_alt_m = lerpf(_camera_alt_m, target_cam, cam_blend)
+	_camera_vis = lerpf(_camera_vis, target_vis, cam_blend)
 
-	var min_cam := maxf(0.0, _altitude - CAM_TOP_MARGIN_FRAC * _view_span_m)
-	var max_cam := maxf(0.0, _altitude - CAM_BOT_MARGIN_FRAC * _view_span_m)
-	_camera_alt_m = clampf(_camera_alt_m, min_cam, max_cam)
+	var min_vis := maxf(0.0, orb_vis - CAM_TOP_MARGIN_FRAC * VIEW_SPAN_VIS)
+	var max_vis := maxf(0.0, orb_vis - CAM_BOT_MARGIN_FRAC * VIEW_SPAN_VIS)
+	_camera_vis = clampf(_camera_vis, min_vis, max_vis)
+	_camera_alt_m = _vis_to_alt(_camera_vis)
 
 
 func add_pulse(pulse: Dictionary) -> void:
@@ -605,19 +569,12 @@ func clear_effects() -> void:
 	_stage_two_active = false
 	_stage_three_active = false
 	_meteor_intensity = 0.0
+	_camera_vis = 0.0
 	_camera_alt_m = 0.0
-	_view_span_m = INITIAL_VIEW_SPAN_M
-	_envelope_alt_m = INITIAL_VIEW_SPAN_M
-	_span_from = INITIAL_VIEW_SPAN_M
-	_span_to = INITIAL_VIEW_SPAN_M
-	_span_tween_t = 1.0
-	_low_arc_count = 0
+	_view_span_m = VIEW_SPAN_VIS
 	_contact_vis = 0.0
 	_flex_vis = 0.0
 	_squash_vis = 1.0
-	_low_arc_hold_secs = 0.0
-	_current_arc_peak_m = 0.0
-	_recent_peak_m = 0.0
 	_parallax_scroll = 0.0
 	_has_tapped = false
 	_hint_alpha = 0.80
@@ -688,40 +645,37 @@ func _ground_anchor_y(rect: Rect2) -> float:
 	return rect.position.y + rect.size.y * 0.78
 
 
-func _px_per_meter(rect: Rect2) -> float:
-	return (rect.size.y * 0.68) / maxf(_view_span_m, 1.0)
+func _px_per_vis(rect: Rect2) -> float:
+	return (rect.size.y * 0.68) / VIEW_SPAN_VIS
 
 
 func _alt_to_y(rect: Rect2, alt_m: float) -> float:
-	return _ground_anchor_y(rect) - (alt_m - _camera_alt_m) * _px_per_meter(rect)
+	return _ground_anchor_y(rect) - (_alt_to_vis(alt_m) - _camera_vis) * _px_per_vis(rect)
 
 
 func _y_to_alt(rect: Rect2, screen_y: float) -> float:
-	return _camera_alt_m + (_ground_anchor_y(rect) - screen_y) / _px_per_meter(rect)
+	var vis := _camera_vis + (_ground_anchor_y(rect) - screen_y) / _px_per_vis(rect)
+	return _vis_to_alt(vis)
 
 
-func _compute_nested_ruler_tiers(span: float) -> Dictionary:
-	# Strictly nested 1, 5, 10, 50, 100, 500... ladder so major ticks are always exact
-	# multiples of minor ticks and intermediate ticks cross-fade seamlessly with zero popping.
-	var ideal := maxf(span / 4.5, 1.0)
-	var exp10 := floorf(log(ideal) / log(10.0))
-	var dec := pow(10.0, exp10)
-	var norm := ideal / dec
-	var minor_step: float
-	var major_step: float
-	if norm < 5.0:
-		minor_step = dec
-		major_step = dec * 5.0
-	else:
-		minor_step = dec * 5.0
-		major_step = dec * 10.0
-	var log_frac := log(ideal / minor_step) / log(major_step / minor_step)
-	var minor_alpha := 1.0 - smoothstep(0.15, 0.85, clampf(log_frac, 0.0, 1.0))
-	return {
-		"minor_step": minor_step,
-		"major_step": major_step,
-		"minor_alpha": minor_alpha,
-	}
+func _collect_ruler_ticks(alt_min: float, alt_max: float) -> Array[float]:
+	# Crisp ground ticks (0..30m) transitioning seamlessly into an evenly-spaced
+	# 1-2-5 logarithmic ladder (50m, 100m, 200m, 500m, 1km, 2km, 5km ... 10Tm).
+	var ticks: Array[float] = []
+	for base_alt: float in [0.0, 5.0, 10.0, 20.0, 30.0]:
+		if base_alt >= alt_min and base_alt <= alt_max:
+			ticks.append(base_alt)
+	if alt_max < 50.0:
+		return ticks
+	var min_exp := maxi(1, int(floorf(log(maxf(alt_min, 10.0)) / log(10.0))) - 1)
+	var max_exp := mini(15, int(ceilf(log(maxf(alt_max, 50.0)) / log(10.0))) + 1)
+	for e in range(min_exp, max_exp + 1):
+		var dec := pow(10.0, float(e))
+		for mult: float in [1.0, 2.0, 5.0]:
+			var a: float = dec * mult
+			if a >= 50.0 and a >= alt_min and a <= alt_max:
+				ticks.append(a)
+	return ticks
 
 
 func _format_ruler_alt(meters: float) -> String:
@@ -832,38 +786,26 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 
 	var top_y := rect.position.y + 12.0
 	var bot_y := minf(_ground_anchor_y(rect) + 2.0, rect.position.y + rect.size.y * 0.84)
-	var tiers := _compute_nested_ruler_tiers(_view_span_m)
-	var minor_step := float(tiers["minor_step"])
-	var major_step := float(tiers["major_step"])
-	var minor_alpha := float(tiers["minor_alpha"])
-	var draw_step := minor_step if minor_alpha >= 0.03 else major_step
-
-	var alt_min := maxf(0.0, ceilf((_y_to_alt(rect, bot_y) - 1.0e-4) / draw_step) * draw_step)
-	var alt_max := floorf((_y_to_alt(rect, top_y) + 1.0e-4) / draw_step) * draw_step
-	if alt_max < alt_min:
+	var alt_min := maxf(0.0, _y_to_alt(rect, bot_y))
+	var alt_max := maxf(alt_min, _y_to_alt(rect, top_y))
+	var ticks := _collect_ruler_ticks(alt_min, alt_max)
+	if ticks.is_empty():
 		return
 
 	var right_x := rect.end.x - 4.0
 	var label_size := clampi(int(round(min_dim * 0.026)), 18, 28)
-	var alt := alt_min
-	var guard := 0
-	while alt <= alt_max + draw_step * 0.01 and guard < 40:
-		guard += 1
+	for alt in ticks:
 		var y := _alt_to_y(rect, alt)
 		if y >= top_y and y <= bot_y:
-			var major_rem := absf(alt - round(alt / major_step) * major_step)
-			var is_major := major_rem <= minor_step * 0.02
-			var tier_alpha := 1.0 if is_major else minor_alpha
 			var top_fade := clampf((y - top_y) / 36.0, 0.0, 1.0)
 			var bot_fade := 1.0 if alt <= 0.01 else clampf((bot_y - y) / 28.0, 0.0, 1.0)
-			var alpha := tier_alpha * top_fade * bot_fade
+			var alpha := top_fade * bot_fade
 			if alpha > 0.02:
-				var tick_len := 16.0 if is_major else 10.0
 				draw_line(
-					Vector2(right_x - tick_len, y),
+					Vector2(right_x - 16.0, y),
 					Vector2(right_x, y),
-					Color(0.56, 0.80, 0.88, 0.26 * alpha),
-					1.8 if is_major else 1.2,
+					Color(0.56, 0.80, 0.88, 0.28 * alpha),
+					1.8,
 					true
 				)
 				if font != null:
@@ -876,9 +818,8 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 						HORIZONTAL_ALIGNMENT_LEFT,
 						-1,
 						label_size,
-						Color(0.80, 0.88, 0.96, 0.58 * alpha)
+						Color(0.80, 0.88, 0.96, 0.60 * alpha)
 					)
-		alt += draw_step
 
 
 func _draw_aurora_updrafts(rect: Rect2, cx: float, orb_r: float) -> void:
