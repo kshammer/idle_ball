@@ -120,6 +120,8 @@ const SPRING_STIFFNESS: f32 = 340.0;
 const SPRING_DAMPING: f32 = 12.0;
 const MAX_SPRING_SUBSTEP: f32 = 0.005;
 const MIN_REBOUND_HEIGHT_M: f64 = 0.45;
+const FLOOR_NATURAL_BOUNCE_RETENTION: f64 = 0.22;
+const FLOOR_NATURAL_BOUNCE_MAX_HEIGHT_M: f64 = 4.5;
 const ROCKET_THROTTLE_TAIL: f32 = 0.16;
 
 /// Chamber physics mode.
@@ -782,10 +784,20 @@ pub(crate) fn step_sky_climb(
                         *rt.trampoline_flex_vel = 7.0;
                     }
                 } else {
-                    orb.velocity_y = 0.0;
+                    // Subtle natural rubbery bounce on the base floor (capped at 4.5m so it feels
+                    // tactile and alive without competing with the Vapor Trampoline upgrade).
+                    let natural_height = (peak * FLOOR_NATURAL_BOUNCE_RETENTION)
+                        .min(FLOOR_NATURAL_BOUNCE_MAX_HEIGHT_M);
                     orb.trampoline_contact = 0.0;
-                    *rt.arc_gravity = GRAVITY;
                     *rt.bounce_streak = 0;
+                    if natural_height >= MIN_REBOUND_HEIGHT_M {
+                        orb.velocity_y = launch_speed_for_peak_altitude(natural_height);
+                        *rt.arc_gravity = arc_gravity_for_peak(natural_height);
+                        orb.squash_x = 1.18;
+                    } else {
+                        orb.velocity_y = 0.0;
+                        *rt.arc_gravity = GRAVITY;
+                    }
                 }
 
                 *rt.peak_meteor_intensity = 0.0;
