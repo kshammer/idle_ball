@@ -13,8 +13,20 @@ const MAX_LANDING_RIPPLES := 16
 const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
-const TRAMPOLINE_SAG_PX := 64.0
-const INITIAL_VIEW_SPAN_M := 20.0
+const TRAMPOLINE_SAG_PX := 32.0
+const INITIAL_VIEW_SPAN_M := 36.0
+# Anti-nausea comfort framing: the ball only ever peaks around the middle of the
+# playfield (span = 2.2x predicted peak), so its on-screen sweep and eye-tracking speed
+# are roughly half of the old full-height arcs. Zoom changes happen in discrete,
+# eased log-space steps instead of continuous per-bounce breathing.
+const SPAN_HEADROOM := 2.2
+const SPAN_RETARGET_FRAC := 0.58
+const SPAN_TWEEN_SECS := 1.4
+const SPAN_LOW_ARCS_BEFORE_ZOOM_IN := 4
+const CALM_IDLE_SECS := 20.0
+const SIM_GRAVITY := 30.0
+const SIM_GRAVITY_REF_ALT := 110.0
+const SIM_GRAVITY_EXP := 0.70
 const ZONE_GATE_THRESHOLDS := [
 	{"alt": 50.0, "label": "▲ SUNSET CLOUDLINE • 50m", "color": Color(0.96, 0.72, 0.78, 1.0)},
 	{"alt": 250.0, "label": "▲ VIOLET STRATOSPHERE • 250m", "color": Color(0.78, 0.64, 0.98, 1.0)},
@@ -41,6 +53,15 @@ var _envelope_alt_m: float = INITIAL_VIEW_SPAN_M
 var _low_arc_hold_secs: float = 0.0
 var _current_arc_peak_m: float = 0.0
 var _recent_peak_m: float = 0.0
+var _span_from: float = INITIAL_VIEW_SPAN_M
+var _span_to: float = INITIAL_VIEW_SPAN_M
+var _span_tween_t: float = 1.0
+var _low_arc_count: int = 0
+var _contact_vis: float = 0.0
+var _flex_vis: float = 0.0
+var _squash_vis: float = 1.0
+var _idle_secs: float = 0.0
+var _calm: float = 0.0
 var _parallax_scroll: float = 0.0
 var _elapsed: float = 0.0
 var _reduced_motion: bool = false
@@ -165,8 +186,8 @@ func get_orb_screen_y() -> float:
 	var rect := get_playfield_rect()
 	var min_dim := minf(rect.size.x, rect.size.y)
 	var orb_r := clampf(min_dim * 0.040, 16.0, 34.0)
-	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
-	var sx := clampf(_squash_x, 0.66, 1.48)
+	var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var sx := _squash_vis
 	var sy := 1.0 / sx
 	return _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy
 
@@ -205,6 +226,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 
 	_has_tapped = true
+	_idle_secs = 0.0
 	playfield_tapped.emit()
 	accept_event()
 
@@ -261,23 +283,28 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		if _altitude <= 0.05 and _current_arc_peak_m > 0.5:
 			_recent_peak_m = _current_arc_peak_m
 			_current_arc_peak_m = 0.0
+			# Count consecutive much-lower arcs; only then allow one gentle zoom-in step.
+			if _recent_peak_m * SPAN_HEADROOM < _span_to * 0.45:
+				_low_arc_count += 1
+			else:
+				_low_arc_count = 0
 
-		var needed_span := maxf(INITIAL_VIEW_SPAN_M, _altitude * 1.22)
-		if needed_span > _envelope_alt_m:
-			_envelope_alt_m = lerpf(_envelope_alt_m, needed_span, 1.0 - exp(-7.5 * dt))
-			_envelope_alt_m = maxf(_envelope_alt_m, _altitude * 1.14)
-			_low_arc_hold_secs = 0.0
-		elif _altitude < _envelope_alt_m * 0.42 and _recent_peak_m > 0.0 and _recent_peak_m * 1.35 < _envelope_alt_m:
-			_low_arc_hold_secs += dt
-			if _low_arc_hold_secs >= 6.0:
-				var relax_target := maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m * 1.25)
-				_envelope_alt_m = lerpf(_envelope_alt_m, relax_target, 1.0 - exp(-0.35 * dt))
-		else:
-			_low_arc_hold_secs = 0.0
+		_update_stepped_view_span(dt)
 
-		_envelope_alt_m = maxf(_envelope_alt_m, maxf(INITIAL_VIEW_SPAN_M, _altitude * 1.14))
-		_camera_alt_m = 0.0
-		_view_span_m = _envelope_alt_m
+		# Soften every landing: low-pass the trampoline dip / squash so contact reads as a
+		# gentle ~150ms cushion instead of a sharp 68ms snap (anti-jolt, anti-headache).
+		var soft_k := 1.0 - exp(-(9.0 if _reduced_motion else 14.0) * dt)
+		_contact_vis = lerpf(_contact_vis, _trampoline_contact, soft_k)
+		_flex_vis = lerpf(_flex_vis, _trampoline_flex, soft_k)
+		var squash_target := clampf(_squash_x, 0.90, 1.12)
+		if _reduced_motion:
+			squash_target = clampf(_squash_x, 0.96, 1.04)
+		_squash_vis = lerpf(_squash_vis, squash_target, 1.0 - exp(-12.0 * dt))
+
+		# Idle Calm: after CALM_IDLE_SECS without a tap, ease decorative motion & glow down.
+		_idle_secs += dt
+		var calm_target := 1.0 if _idle_secs >= CALM_IDLE_SECS else 0.0
+		_calm = move_toward(_calm, calm_target, dt / (3.0 if calm_target > _calm else 0.6))
 
 		# Keep background stars stationary so foreground motion never conflicts with the static sun/horizon
 		_parallax_scroll = 0.0
@@ -289,9 +316,9 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 		_empty_charge_flash = maxf(0.0, _empty_charge_flash - dt * 2.0)
 		_charge_refill_flash = maxf(0.0, _charge_refill_flash - dt * 1.8)
 
-		var sx := clampf(_squash_x, 0.66, 1.48)
+		var sx := _squash_vis
 		var sy := 1.0 / sx
-		var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+		var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
 		_trail_alts.append({
 			"alt": _altitude,
 			"sag_px": contact_sag_px,
@@ -305,6 +332,53 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 	queue_redraw()
 
 
+func _predict_arc_peak() -> float:
+	# Closed-form-ish ballistic peak under the sim's arc gravity g(H) (fixed-point solve).
+	if _velocity_y <= 0.0:
+		return _altitude
+	var v2 := _velocity_y * _velocity_y
+	var h := _altitude + v2 / (2.0 * SIM_GRAVITY)
+	for _i in range(8):
+		var g := SIM_GRAVITY * (1.0 + pow(maxf(h, 0.0) / SIM_GRAVITY_REF_ALT, SIM_GRAVITY_EXP))
+		h = _altitude + v2 / (2.0 * g)
+	return maxf(h, _altitude)
+
+
+func _start_span_tween(target: float) -> void:
+	_span_from = _view_span_m
+	_span_to = maxf(INITIAL_VIEW_SPAN_M, target)
+	_span_tween_t = 0.0
+
+
+func _update_stepped_view_span(dt: float) -> void:
+	var predicted := _predict_arc_peak()
+	var needed := maxf(INITIAL_VIEW_SPAN_M, predicted * SPAN_HEADROOM)
+	var tween_done := _span_tween_t >= 1.0
+
+	if predicted > _span_to * SPAN_RETARGET_FRAC and (tween_done or needed > _span_to * 1.6):
+		# Zoom out one calm step, with extra headroom so it rarely needs to repeat.
+		_start_span_tween(needed * 1.15)
+		_low_arc_count = 0
+	elif tween_done and _low_arc_count >= SPAN_LOW_ARCS_BEFORE_ZOOM_IN and _altitude <= 0.05:
+		_start_span_tween(maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m * SPAN_HEADROOM * 1.15))
+		_low_arc_count = 0
+
+	if _span_tween_t < 1.0:
+		_span_tween_t = minf(1.0, _span_tween_t + dt / SPAN_TWEEN_SECS)
+		var s := _span_tween_t * _span_tween_t * _span_tween_t * (_span_tween_t * (_span_tween_t * 6.0 - 15.0) + 10.0)
+		_view_span_m = exp(lerpf(log(maxf(_span_from, 1.0)), log(maxf(_span_to, 1.0)), s))
+	else:
+		_view_span_m = _span_to
+
+	# Hard safety floor (only matters for extreme rocket bursts): never let the orb leave the frame.
+	if _altitude * 1.18 > _view_span_m:
+		_view_span_m = _altitude * 1.18
+		_span_from = _view_span_m
+		_span_to = maxf(_span_to, _view_span_m)
+	_envelope_alt_m = _view_span_m
+	_camera_alt_m = 0.0
+
+
 func add_pulse(pulse: Dictionary) -> void:
 	if pulse.is_empty():
 		return
@@ -316,6 +390,7 @@ func add_pulse(pulse: Dictionary) -> void:
 	var is_auto := bool(pulse.get("is_auto", false))
 	if not is_auto:
 		_has_tapped = true
+		_idle_secs = 0.0
 
 	# Pre-impact buffer arm returns succeeded=true with energy_gained=0.0; wait for impact pulse
 	if float(pulse.get("energy_gained", 0.0)) <= 0.0:
@@ -333,11 +408,13 @@ func add_pulse(pulse: Dictionary) -> void:
 
 	var energy_label := String(pulse.get("energy_label", ""))
 	var is_perfect := bool(pulse.get("is_perfect", false))
+	# One combined popup per pulse (less floating text clutter).
 	if is_perfect:
-		_spawn_popup(alt, "★ PERFECT ×2 ★", Color(0.98, 0.86, 0.54, 1.0), 1.05, 0.0, 1.22)
-	if not energy_label.is_empty():
-		var col := Color(0.98, 0.86, 0.54, 1.0) if is_perfect else (Color(0.76, 0.62, 0.96, 1.0) if is_auto else Color(0.48, 0.88, 0.94, 1.0))
-		_spawn_popup(alt, energy_label, col, 0.72, 24.0, 1.0)
+		var ptxt := "★ PERFECT ×2  %s" % energy_label if not energy_label.is_empty() else "★ PERFECT ×2"
+		_spawn_popup(alt, ptxt, Color(0.98, 0.86, 0.54, 1.0), 1.0, 0.0, 1.08)
+	elif not energy_label.is_empty():
+		var col := Color(0.76, 0.62, 0.96, 1.0) if is_auto else Color(0.48, 0.88, 0.94, 1.0)
+		_spawn_popup(alt, energy_label, col, 0.80, 24.0, 0.92)
 
 
 func add_ring_collects(rings: Array) -> void:
@@ -372,8 +449,8 @@ func add_updrafts(updrafts: Array) -> void:
 
 func add_landings(landings: Array) -> void:
 	for landing in landings:
-		_floor_impact_glow = 0.32
-		_charge_refill_flash = 0.35
+		_floor_impact_glow = 0.18
+		_charge_refill_flash = 0.20
 
 		if _landing_ripples.size() >= MAX_LANDING_RIPPLES:
 			_landing_ripples.pop_front()
@@ -381,19 +458,22 @@ func add_landings(landings: Array) -> void:
 			"altitude": 0.0,
 			"used_trampoline": bool(landing.get("used_trampoline", false)),
 			"age": 0.0,
-			"duration": 0.62,
+			"duration": 0.70,
 		})
 
+		# One combined landing popup instead of up to three stacked ones.
+		var parts: Array[String] = []
 		var energy_label := String(landing.get("energy_label", ""))
 		if not energy_label.is_empty():
-			_spawn_popup(0.0, energy_label, Color(1.0, 0.84, 0.42, 1.0), 1.05, 0.0, 1.35)
-
+			parts.append(energy_label)
 		var meteor_mult := float(landing.get("meteor_multiplier", 1.0))
 		if meteor_mult >= 1.25:
-			_spawn_popup(0.0, "SLAM %.1fx" % meteor_mult, Color(0.96, 0.78, 0.50, 1.0), 1.0, -48.0, 0.92)
+			parts.append("SLAM %.1fx" % meteor_mult)
 		var cap_pct := int(landing.get("capacitor_boost_pct", 0))
 		if cap_pct >= 5:
-			_spawn_popup(0.0, "SLINGSHOT +%d%%" % cap_pct, Color(0.76, 0.64, 0.98, 1.0), 1.0, 56.0, 0.92)
+			parts.append("SLING +%d%%" % cap_pct)
+		if not parts.is_empty():
+			_spawn_popup(0.0, "  •  ".join(parts), Color(1.0, 0.84, 0.42, 1.0), 1.05, 0.0, 1.0)
 
 
 func add_peaks(peaks: Array) -> void:
@@ -409,6 +489,7 @@ func add_peaks(peaks: Array) -> void:
 			"altitude": alt,
 			"text": text,
 			"is_record": is_record,
+			"screen_y": _alt_to_y(get_playfield_rect(), alt) - _orb_radius() * 1.9,
 			"age": 0.0,
 			"duration": 1.65 if is_record else 1.25,
 		})
@@ -534,6 +615,13 @@ func clear_effects() -> void:
 	_camera_alt_m = 0.0
 	_view_span_m = INITIAL_VIEW_SPAN_M
 	_envelope_alt_m = INITIAL_VIEW_SPAN_M
+	_span_from = INITIAL_VIEW_SPAN_M
+	_span_to = INITIAL_VIEW_SPAN_M
+	_span_tween_t = 1.0
+	_low_arc_count = 0
+	_contact_vis = 0.0
+	_flex_vis = 0.0
+	_squash_vis = 1.0
 	_low_arc_hold_secs = 0.0
 	_current_arc_peak_m = 0.0
 	_recent_peak_m = 0.0
@@ -570,17 +658,11 @@ func _spawn_popup(
 	x_offset: float,
 	scale: float
 ) -> void:
-	if _popups.size() >= MAX_POPUPS:
-		_popups.pop_front()
-	_popups.append({
-		"altitude": alt_m,
-		"text": text,
-		"color": color,
-		"age": 0.0,
-		"duration": duration,
-		"x_offset": x_offset,
-		"scale": scale,
-	})
+	# Popups are pinned to screen space at spawn so discrete zoom steps never slide them.
+	var rect := get_playfield_rect()
+	var spawn_y := _alt_to_y(rect, alt_m) - _orb_radius() * 1.15 + 16.0
+	spawn_y = clampf(spawn_y, rect.position.y + 60.0, rect.end.y - 40.0)
+	_spawn_screen_popup(Vector2(rect.position.x + rect.size.x * 0.5 + x_offset, spawn_y), text, color, duration, scale)
 
 
 func _spawn_screen_popup(
@@ -602,6 +684,11 @@ func _spawn_screen_popup(
 		"x_offset": 0.0,
 		"scale": scale,
 	})
+
+
+func _orb_radius() -> float:
+	var rect := get_playfield_rect()
+	return clampf(minf(rect.size.x, rect.size.y) * 0.040, 16.0, 34.0)
 
 
 func _ground_anchor_y(rect: Rect2) -> float:
@@ -687,8 +774,8 @@ func _draw() -> void:
 
 	# 3. Floor / Flexing Vapor Trampoline at altitude = 0.0
 	var ground_y := _alt_to_y(rect, 0.0)
-	var contact_sag_px := clampf(_trampoline_contact, 0.0, 1.50) * TRAMPOLINE_SAG_PX
-	var sx := clampf(_squash_x, 0.66, 1.48)
+	var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var sx := _squash_vis
 	var sy := 1.0 / sx
 	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
 	var orb_bottom_y := orb_center.y + orb_r * sy
@@ -826,7 +913,7 @@ func _draw_aurora_updrafts(rect: Rect2, cx: float, orb_r: float) -> void:
 				for s in range(segs + 1):
 					var f := float(s) / float(segs)
 					var py := lerpf(vis_top, vis_bot, f)
-					var sway := 0.0 if _reduced_motion else sin(phase_base + f * 3.1 + float(strand) * 1.3) * (orb_r * 0.20)
+					var sway := 0.0 if _reduced_motion else sin(phase_base + f * 3.1 + float(strand) * 1.3) * (orb_r * 0.14) * (1.0 - _calm)
 					pts.append(Vector2(cx + base_offset + sway, py))
 				var col := (
 					Color(0.52, 0.94, 0.84, minf(0.11, 0.09 * boost_a))
@@ -877,12 +964,12 @@ func _draw_zone_discovery_halos(rect: Rect2, min_dim: float) -> void:
 	var center := rect.position + rect.size * 0.5
 	for h in _zone_halos:
 		var t := clampf(float(h["age"]) / float(h["duration"]), 0.0, 1.0)
-		var ease_t := 1.0 - pow(1.0 - t, 2.2)
-		var alpha := sin(t * PI) * 0.30
+		# Static (non-expanding) soft ring that only fades in/out: zero looming vection.
+		var alpha := sin(t * PI) * 0.16
 		if alpha <= 0.005:
 			continue
 		var col: Color = h["color"]
-		var r := min_dim * (0.08 + 0.56 * ease_t)
+		var r := min_dim * 0.40
 		draw_arc(center, r, 0.0, TAU, 56, Color(col.r, col.g, col.b, alpha), 3.0, true)
 		draw_arc(center, r * 0.78, 0.0, TAU, 48, Color(0.56, 0.90, 0.96, alpha * 0.65), 1.8, true)
 
@@ -991,7 +1078,7 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 
 	# During coupled contact _trampoline_flex == _trampoline_contact so the band midpoint stays
 	# glued 1:1 to orb_bottom_y; after launch, clamp upward ring-out so it never pokes through the orb.
-	var raw_sag_px := clampf(_trampoline_flex, -0.45, 1.50) * TRAMPOLINE_SAG_PX
+	var raw_sag_px := clampf(_flex_vis, -0.12, 1.50) * TRAMPOLINE_SAG_PX
 	var sag_px := maxf(raw_sag_px, orb_bottom_y - ground_y) if raw_sag_px < 0.0 else raw_sag_px
 	var ctrl := Vector2((left_x + right_x) * 0.5, ground_y + sag_px * 2.0)
 
@@ -1005,7 +1092,7 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 	# Soft dusty-rose to seafoam translucent energy fill beneath elastic band
 	var poly := PackedVector2Array()
 	var poly_colors := PackedColorArray()
-	var sheen_alpha := 0.10 + 0.10 * impact + 0.05 * clampf(absf(_trampoline_flex), 0.0, 1.0)
+	var sheen_alpha := 0.10 + 0.10 * impact + 0.05 * clampf(absf(_flex_vis), 0.0, 1.0)
 	var top_fill := Color(0.88, 0.44, 0.72, sheen_alpha)
 	var bot_fill := Color(0.44, 0.84, 0.92, sheen_alpha * 0.35)
 	for pt in curve_pts:
@@ -1228,9 +1315,9 @@ func _draw_landing_ripples(rect: Rect2, cx: float, min_dim: float) -> void:
 		var ease_t := 1.0 - pow(1.0 - t, 2.5)
 		var center := Vector2(cx, _alt_to_y(rect, float(r["altitude"])))
 		var is_tramp := bool(r["used_trampoline"])
-		var max_rad := min_dim * (0.25 if is_tramp else 0.18)
-		var outer_col := Color(0.46, 0.86, 0.92, (1.0 - t) * 0.44)
-		var inner_col := Color(0.90, 0.48, 0.74, (1.0 - t) * 0.36)
+		var max_rad := min_dim * (0.15 if is_tramp else 0.11)
+		var outer_col := Color(0.46, 0.86, 0.92, (1.0 - t) * 0.24)
+		var inner_col := Color(0.90, 0.48, 0.74, (1.0 - t) * 0.18)
 
 		draw_arc(center, max_rad * (0.15 + 0.85 * ease_t), PI, TAU, 36, outer_col, 2.4, true)
 		if t > 0.12:
@@ -1249,23 +1336,26 @@ func _draw_thruster_rings(rect: Rect2, cx: float, orb_r: float, min_dim: float) 
 		var primary := Color(0.74, 0.60, 0.96, 1.0) if is_auto else Color(0.46, 0.88, 0.94, 1.0)
 		var secondary := Color(0.96, 0.78, 0.52, 1.0) if is_auto else Color(0.90, 0.48, 0.74, 1.0)
 
-		var max_r := min_dim * (0.12 if is_auto else 0.16)
+		var max_r := min_dim * (0.08 if is_auto else 0.10)
 		var r_outer := max_r * (0.20 + 0.80 * ease_t)
 		var r_inner := r_outer * 0.70
 
-		draw_arc(center, r_outer, 0.0, TAU, 40, Color(primary.r, primary.g, primary.b, (1.0 - t) * 0.46), 2.2, true)
-		draw_arc(center, r_inner, 0.0, TAU, 36, Color(secondary.r, secondary.g, secondary.b, (1.0 - t) * 0.34), 1.6, true)
+		draw_arc(center, r_outer, 0.0, TAU, 40, Color(primary.r, primary.g, primary.b, (1.0 - t) * 0.30), 2.0, true)
+		draw_arc(center, r_inner, 0.0, TAU, 36, Color(secondary.r, secondary.g, secondary.b, (1.0 - t) * 0.20), 1.6, true)
 
 
 func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
-	var count := _trail_alts.size()
+	# Idle Calm progressively shortens the trail (less moving streak in peripheral vision).
+	var trim := int(float(_trail_alts.size()) * _calm * 0.7)
+	var trail: Array[Dictionary] = _trail_alts.slice(trim)
+	var count := trail.size()
 	if count < 2:
 		return
 
 	if _active_trail_style_key == "starlight_beads":
 		for i in range(0, count - 1, 2):
 			var frac := float(i + 1) / float(count)
-			var s: Dictionary = _trail_alts[i]
+			var s: Dictionary = trail[i]
 			var pt := Vector2(cx, _alt_to_y(rect, float(s["alt"])) + float(s["sag_px"]) - orb_r * float(s["sy"]))
 			var bead_r := maxf(2.2, orb_r * 0.34 * frac)
 			var col := Color(0.96, 0.80, 0.56, 0.38 * frac * frac).lerp(Color(0.56, 0.92, 0.96, 0.50 * frac * frac), frac)
@@ -1283,8 +1373,8 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 			for i in range(count - 1):
 				var frac0 := float(i) / float(count)
 				var frac1 := float(i + 1) / float(count)
-				var s0: Dictionary = _trail_alts[i]
-				var s1: Dictionary = _trail_alts[i + 1]
+				var s0: Dictionary = trail[i]
+				var s1: Dictionary = trail[i + 1]
 				var amp0 := orb_r * 0.62 * (1.0 - frac0 * 0.55)
 				var amp1 := orb_r * 0.62 * (1.0 - frac1 * 0.55)
 				var ox0 := sin(float(i) * 0.55 + _elapsed * 0.50) * amp0 * strand
@@ -1299,7 +1389,7 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 	if _active_trail_style_key == "nebula_mist":
 		for i in range(0, count - 1, 2):
 			var frac := float(i + 1) / float(count)
-			var s: Dictionary = _trail_alts[i]
+			var s: Dictionary = trail[i]
 			var sway := sin(float(i) * 0.7 + _elapsed * 0.35) * orb_r * 0.25
 			var pt := Vector2(cx + sway, _alt_to_y(rect, float(s["alt"])) + float(s["sag_px"]) - orb_r * float(s["sy"]))
 			var mist_r := orb_r * (0.55 + 0.65 * (1.0 - frac * 0.5))
@@ -1313,8 +1403,8 @@ func _draw_orb_trail(rect: Rect2, cx: float, orb_r: float) -> void:
 	var col_head := Color(0.46, 0.88, 0.94, 1.0)
 	for i in range(count - 1):
 		var frac := float(i + 1) / float(count)
-		var s0: Dictionary = _trail_alts[i]
-		var s1: Dictionary = _trail_alts[i + 1]
+		var s0: Dictionary = trail[i]
+		var s1: Dictionary = trail[i + 1]
 		var p0 := Vector2(cx, _alt_to_y(rect, float(s0["alt"])) + float(s0["sag_px"]) - orb_r * float(s0["sy"]))
 		var p1 := Vector2(cx, _alt_to_y(rect, float(s1["alt"])) + float(s1["sag_px"]) - orb_r * float(s1["sy"]))
 		var seg_col := col_tail.lerp(col_head, frac)
@@ -1340,7 +1430,7 @@ func _draw_meteor_slipstream(orb_center: Vector2, orb_r: float, sy: float) -> vo
 		var is_outer := absf(rx) > orb_r * 0.7
 		var start_y := orb_center.y + (orb_r * 0.05 if is_outer else -orb_r * 0.55)
 		var len_scale := 0.85 if is_outer else 1.10
-		var sway := sin(_elapsed * 3.5 + float(i) * 1.65) * 1.4
+		var sway := 0.0 if _reduced_motion else sin(_elapsed * 1.1 + float(i) * 1.65) * 1.0 * (1.0 - _calm)
 		var p_bot := Vector2(orb_center.x + rx, start_y)
 		var p_mid := Vector2(orb_center.x + rx * 0.94 + sway, start_y - ribbon_len * len_scale * 0.48)
 		var p_top := Vector2(orb_center.x + rx * 0.86 - sway * 0.5, start_y - ribbon_len * len_scale)
@@ -1487,7 +1577,7 @@ func _draw_rocket_plumes(center: Vector2, orb_r: float) -> void:
 	var burn_frac := 1.0
 	if _rocket_burn_duration > 0.0:
 		burn_frac = clampf(_rocket_burn_remaining / _rocket_burn_duration, 0.20, 1.0)
-	var flicker := 1.0 if _reduced_motion else (0.96 + 0.04 * sin(_elapsed * 4.0))
+	var flicker := 1.0
 	var plume_len := orb_r * (1.85 + 0.95 * burn_frac) * flicker
 
 	for side in [-1.0, 1.0]:
@@ -1579,7 +1669,7 @@ func _draw_peak_banners(rect: Rect2, cx: float, orb_r: float, font: Font, min_di
 		var alt := float(b["altitude"])
 		var is_record := bool(b["is_record"])
 		var text := String(b["text"])
-		var base_y := _alt_to_y(rect, alt) - orb_r * 1.9 - 28.0 * t
+		var base_y := (float(b["screen_y"]) if b.has("screen_y") else (_alt_to_y(rect, alt) - orb_r * 1.9)) - 28.0 * t
 		var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, font_sz).x
 		var pos := Vector2(cx - tw * 0.5, base_y)
 		var col := Color(0.98, 0.86, 0.54, alpha) if is_record else Color(0.56, 0.92, 0.96, alpha)
@@ -1621,7 +1711,7 @@ func _draw_popups(rect: Rect2, cx: float, orb_r: float, font: Font, min_dim: flo
 func _draw_tap_prompt(orb_center: Vector2, orb_r: float, font: Font, min_dim: float) -> void:
 	if _hint_alpha <= 0.01 or _active_challenge_key == "afk_ascent":
 		return
-	var pulse := 1.0 if _reduced_motion else (0.78 + 0.22 * sin(_elapsed * 2.6))
+	var pulse := 1.0 if _reduced_motion else (0.90 + 0.10 * sin(_elapsed * 1.3))
 	var hint_text := "TAP TO CLIMB"
 	var hint_size := clampi(int(round(min_dim * 0.032)), 20, 32)
 	var str_w := font.get_string_size(hint_text, HORIZONTAL_ALIGNMENT_CENTER, -1, hint_size).x

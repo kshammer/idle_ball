@@ -43,45 +43,51 @@ static func _get_base_font() -> Font:
 	return _base_font
 
 
+static func _tabular_features() -> Dictionary:
+	var ts := TextServerManager.get_primary_interface()
+	if ts == null:
+		return {}
+	return {ts.name_to_tag("tnum"): 1}
+
+
+static func _make_variation(embolden: float, spacing: int) -> FontVariation:
+	var fv := FontVariation.new()
+	fv.base_font = _get_base_font()
+	fv.variation_embolden = embolden
+	if spacing != 0:
+		fv.spacing_glyph = spacing
+	# Tabular (fixed-width) digits so live counters never jitter sideways as values change.
+	fv.opentype_features = _tabular_features()
+	return fv
+
+
 static func get_font_regular() -> Font:
 	if _font_regular == null:
-		_font_regular = FontVariation.new()
-		_font_regular.base_font = _get_base_font()
-		_font_regular.variation_embolden = 0.0
+		_font_regular = _make_variation(0.0, 0)
 	return _font_regular
 
 
 static func get_font_semibold() -> Font:
 	if _font_semibold == null:
-		_font_semibold = FontVariation.new()
-		_font_semibold.base_font = _get_base_font()
-		_font_semibold.variation_embolden = 0.25
+		_font_semibold = _make_variation(0.25, 0)
 	return _font_semibold
 
 
 static func get_font_bold() -> Font:
 	if _font_bold == null:
-		_font_bold = FontVariation.new()
-		_font_bold.base_font = _get_base_font()
-		_font_bold.variation_embolden = 0.45
+		_font_bold = _make_variation(0.45, 0)
 	return _font_bold
 
 
 static func get_font_tracked() -> Font:
 	if _font_tracked == null:
-		_font_tracked = FontVariation.new()
-		_font_tracked.base_font = _get_base_font()
-		_font_tracked.variation_embolden = 0.25
-		_font_tracked.spacing_glyph = 4
+		_font_tracked = _make_variation(0.25, 4)
 	return _font_tracked
 
 
 static func get_font_bold_tracked() -> Font:
 	if _font_bold_tracked == null:
-		_font_bold_tracked = FontVariation.new()
-		_font_bold_tracked.base_font = _get_base_font()
-		_font_bold_tracked.variation_embolden = 0.45
-		_font_bold_tracked.spacing_glyph = 4
+		_font_bold_tracked = _make_variation(0.45, 4)
 	return _font_bold_tracked
 
 

@@ -25,7 +25,7 @@ var _active_synth: int = 0
 var _volume_linear: float = 0.85
 var _haptics_enabled: bool = true
 var _ambient_enabled: bool = true
-var _reduced_motion: bool = false
+var _reduced_motion: bool = true
 
 var _backdrop: ColorRect
 var _modal_panel: PanelContainer

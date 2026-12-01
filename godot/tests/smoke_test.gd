@@ -616,7 +616,7 @@ func _run_tests() -> void:
 		var cur_span := arena_view.get_view_span()
 		if cur_span > max_view_span:
 			max_view_span = cur_span
-		if cur_span > 25.0:
+		if cur_span > 40.0:
 			saw_high_span = true
 		var cur_h: Dictionary = main_sim.get_hud_snapshot()
 		if saw_high_span and float(cur_h.get("velocity_y", 0.0)) < -1.0:
@@ -627,7 +627,7 @@ func _run_tests() -> void:
 			break
 	await process_frame
 
-	if not _assert_true(saw_high_span, "Expected Steady-Window camera view_span > 25.0m during high rocket climb (got max %f)" % max_view_span):
+	if not _assert_true(saw_high_span, "Expected Steady-Window camera view_span > 40.0m during high rocket climb (got max %f)" % max_view_span):
 		main.queue_free()
 		return
 	if not _assert_true(saw_descent_steady, "Expected to observe steady non-shrinking view_span during descent"):

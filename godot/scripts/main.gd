@@ -28,7 +28,7 @@ var _sfx_volume: float = 0.85
 var _sfx_muted: bool = false
 var _haptics_enabled: bool = true
 var _ambient_enabled: bool = true
-var _reduced_motion: bool = false
+var _reduced_motion: bool = true
 
 var _energy_label: Label
 var _eps_label: Label
@@ -950,13 +950,15 @@ func _refresh_ui(hud: Dictionary = {}, sync_modals_now: bool = true) -> void:
 	if hud.is_empty():
 		hud = _sim.get_hud_snapshot()
 
-	var energy_text := String(hud.get("energy_formatted", "0"))
-	if energy_text != _last_energy_text:
-		_last_energy_text = energy_text
-		_energy_label.text = energy_text
-
-	_eps_label.text = String(hud.get("eps_formatted", "0.0/s"))
-	_alt_label.text = "ALT %s" % String(hud.get("altitude_formatted", "0.0m"))
+	# Live counters refresh on the 5 Hz modal-sync cadence (or immediately after an action)
+	# so digits never flicker every frame (anti-headache).
+	if sync_modals_now:
+		var energy_text := String(hud.get("energy_formatted", "0"))
+		if energy_text != _last_energy_text:
+			_last_energy_text = energy_text
+			_energy_label.text = energy_text
+		_eps_label.text = String(hud.get("eps_formatted", "0.0/s"))
+		_alt_label.text = "ALT %s" % String(hud.get("altitude_formatted", "0.0m"))
 	_best_label.text = "BEST %s" % String(hud.get("best_altitude_formatted", "0.0m"))
 
 	var zone_name := String(hud.get("zone_name", "Neon Grid")).to_upper()
@@ -1561,6 +1563,7 @@ func _save_prefs() -> void:
 		"haptics_enabled": _haptics_enabled,
 		"ambient_enabled": _ambient_enabled,
 		"reduced_motion": _reduced_motion,
+		"comfort_v2": true,
 	}
 	var file := FileAccess.open(PREFS_PATH, FileAccess.WRITE)
 	if file != null:
@@ -1581,7 +1584,11 @@ func _load_prefs() -> void:
 				_sfx_muted = bool(d.get("sfx_muted", false))
 				_haptics_enabled = bool(d.get("haptics_enabled", true))
 				_ambient_enabled = bool(d.get("ambient_enabled", true))
-				_reduced_motion = bool(d.get("reduced_motion", false))
+				# Comfort v2 migration: older saves defaulted to OFF, so enable Reduced Motion once.
+				if bool(d.get("comfort_v2", false)):
+					_reduced_motion = bool(d.get("reduced_motion", true))
+				else:
+					_reduced_motion = true
 	_audio.set_instrument(_synth_id)
 	_audio.set_volume_linear(_sfx_volume)
 	_audio.set_muted(_sfx_muted)
@@ -1601,6 +1608,7 @@ func _load_prefs() -> void:
 		_settings_window.set_haptics_enabled(_haptics_enabled)
 		_settings_window.set_ambient_enabled(_ambient_enabled)
 		_settings_window.set_reduced_motion(_reduced_motion, false)
+	_save_prefs()
 
 
 func _on_reset_pressed() -> void:

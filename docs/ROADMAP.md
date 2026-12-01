@@ -60,6 +60,14 @@
 - [x] **Store Filter Bar, Flight Core Frame & Scroll/Interaction Fixes:** Dedicated `ALL | AFFORDABLE | FLIGHT | ROCKETS | IDLE` filter pills in `UPGRADES`, visually framed `FLIGHT CORE LOADOUT` box, `ALL | ACTIONABLE` toggles in `LAB` and `GOALS`, disabled `"DONE ★"` state for completed Cosmic Challenges, and `MOUSE_FILTER_PASS` / `MOUSE_FILTER_IGNORE` scroll-container touch-drag fixes.
 - [x] **Unified Mobile Typography, Touch-Target & Theme Style Pass (`ui_style.gd`):** MSDF + subpixel font rendering in `project.godot`, unified `FontVariation` weight/tracking hierarchy (`Regular`, `Semibold`, `Bold`, `Tracked`), strict `22px` mobile type floor (`22px → 80px` on `1080×1920`), generous `64–106px` mobile touch targets, 2-column cosmetic grids, theme-aware calm lo-fi pastel glass palettes across all 4 themes, custom slim pastel scrollbars & touch-friendly `HSlider` grabber, safe-area inset propagation into Store & Settings modals, larger `80px` Starlight Comet hit radius, and crisp high-DPI `ArenaView` canvas typography.
 
+### Milestone 12.5 — Comfort v2: Nausea & Headache Root-Cause Fixes [DONE]
+- [x] **Comfort framing:** View span = 2.2× predicted ballistic peak (ball peaks near mid-screen instead of filling 82% of the playfield); measured max on-screen orb speed dropped from ~3650 px/s to ~435 px/s.
+- [x] **Discrete zoom steps:** Continuous zoom breathing replaced by eased 1.4s log-space steps (zoom-in only after 4 consecutive much-lower arcs); popups & peak banners pinned to screen space so zooms never slide them.
+- [x] **Steady HUD digits:** Tabular (`tnum`) figures across all `UIStyle` fonts; Energy / EPS / ALT refresh at 5 Hz instead of every frame.
+- [x] **Soft landings:** Trampoline sag 64→32 px with low-pass cushioning, squash clamped to 0.90–1.12, softer ripples/thruster rings, one combined popup per bounce/pulse.
+- [x] **No looming, less constant motion:** Static fading zone halo (no expanding ring), slower/smaller ribbon & updraft sway, no plume flicker, gentler tap-prompt pulse.
+- [x] **Idle Calm & defaults:** After 20s without a tap the trail shortens and sway fades; Reduced Motion now ON by default (one-time `comfort_v2` prefs migration). New `tests/comfort_test.gd` regression probe.
+
 ### Milestone 13 — Live Store Submission & Post-Launch Telemetry (Future)
 - [ ] **Signed Release Builds:** Run `scripts/build_mobile.sh --target android|ios` on release CI / macOS Xcode runners and export signed Android AAB & iOS IPA bundles.
 - [ ] **Store Listing & Privacy Manifest:** App Store screenshots, privacy policy manifest, and store review submission.
