@@ -834,6 +834,20 @@ func _run_tests() -> void:
 		return
 	main.close_store()
 
+	# Smoke Check 8: Resizing to wide/maximized/narrow windows keeps playfield & modals centered and bounded
+	for test_sz in [Vector2i(1920, 1080), Vector2i(800, 600), Vector2i(400, 900), Vector2i(540, 960)]:
+		root.size = test_sz
+		await process_frame
+		await process_frame
+		if not _assert_true(arena_view.size.x >= 900.0 and arena_view.size.x <= 1040.0 and arena_view.size.y >= 1000.0, "Expected centered bounded arena_view at %s, got %s" % [str(test_sz), str(arena_view.size)]):
+			main.queue_free()
+			return
+		var store_modal := store_win.find_child("StorePanel", true, false) as Control
+		if store_modal != null:
+			if not _assert_true(store_modal.size.x >= 800.0 and store_modal.size.x <= 1040.0, "Expected bounded StorePanel width at %s, got %f" % [str(test_sz), store_modal.size.x]):
+				main.queue_free()
+				return
+
 	main.queue_free()
 	await process_frame
 

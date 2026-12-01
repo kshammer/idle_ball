@@ -82,6 +82,8 @@ func _ready() -> void:
 	_apply_safe_area_insets()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_apply_safe_area_insets)
+	if DisplayServer.get_name() != "headless" and not OS.has_feature("mobile"):
+		DisplayServer.window_set_min_size(Vector2i(320, 480))
 	_load_prefs()
 	_load_game()
 	if _sim != null:
@@ -1086,30 +1088,49 @@ func _apply_safe_area_insets() -> void:
 	var right := 32
 	var top := 36
 	var bottom := 32
-	if DisplayServer.get_name() != "headless":
+	var vp := get_viewport()
+	var vp_size := vp.get_visible_rect().size if vp != null else Vector2(1080.0, 1920.0)
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		vp_size = Vector2(1080.0, 1920.0)
+
+	# Only apply DisplayServer.get_display_safe_area() on mobile fullscreen cutouts.
+	# On desktop, get_display_safe_area() returns the entire monitor work area in screen
+	# coordinates (including docks/top bars/multi-monitor offsets), which breaks layout on resize.
+	if DisplayServer.get_name() != "headless" and OS.has_feature("mobile"):
 		var win_size := Vector2(DisplayServer.window_get_size())
 		var safe := DisplayServer.get_display_safe_area()
-		var vp := get_viewport()
-		if win_size.x > 0.0 and win_size.y > 0.0 and safe.size.x > 0 and safe.size.y > 0 and vp != null:
-			var vp_size := vp.get_visible_rect().size
+		if win_size.x > 0.0 and win_size.y > 0.0 and safe.size.x > 0 and safe.size.y > 0:
 			var scale_x := vp_size.x / win_size.x
 			var scale_y := vp_size.y / win_size.y
-			var inset_l := int(round(float(safe.position.x) * scale_x))
-			var inset_t := int(round(float(safe.position.y) * scale_y))
-			var inset_r := int(round(maxf(0.0, win_size.x - float(safe.end.x)) * scale_x))
-			var inset_b := int(round(maxf(0.0, win_size.y - float(safe.end.y)) * scale_y))
+			var inset_l := clampi(int(round(float(safe.position.x) * scale_x)), 0, 180)
+			var inset_t := clampi(int(round(float(safe.position.y) * scale_y)), 0, 180)
+			var inset_r := clampi(int(round(maxf(0.0, win_size.x - float(safe.end.x)) * scale_x)), 0, 180)
+			var inset_b := clampi(int(round(maxf(0.0, win_size.y - float(safe.end.y)) * scale_y)), 0, 180)
 			left = maxi(28, inset_l + 16)
 			right = maxi(28, inset_r + 16)
 			top = maxi(34, inset_t + 16)
 			bottom = maxi(28, inset_b + 16)
+
+	# On wide/desktop/maximized/tablet viewports, keep the playable portrait column centered
+	# at max 1080px while the cosmic shader backdrop seamlessly fills the full window.
+	var max_content_w := 1080.0
+	if vp_size.x > max_content_w:
+		var side_extra := int(floor((vp_size.x - max_content_w) * 0.5))
+		left += side_extra
+		right += side_extra
+
 	_safe_margin.add_theme_constant_override("margin_left", left)
 	_safe_margin.add_theme_constant_override("margin_right", right)
 	_safe_margin.add_theme_constant_override("margin_top", top)
 	_safe_margin.add_theme_constant_override("margin_bottom", bottom)
+	if _backdrop_mat != null:
+		_backdrop_mat.set_shader_parameter("viewport_aspect", clampf(vp_size.x / vp_size.y, 0.25, 4.0))
+	if _arena != null:
+		_arena.queue_redraw()
 	if _store_window != null:
-		_store_window.apply_safe_insets(top, bottom)
+		_store_window.apply_safe_insets(top, bottom, vp_size.x)
 	if _settings_window != null:
-		_settings_window.apply_safe_insets(top, bottom)
+		_settings_window.apply_safe_insets(top, bottom, vp_size.x)
 
 
 func _on_upgrade_requested(upgrade_key: String, bulk_mode: int = 1) -> void:

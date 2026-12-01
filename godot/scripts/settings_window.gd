@@ -428,10 +428,15 @@ func _rebuild_pill_styles(pal: Dictionary) -> void:
 	)
 
 
-func apply_safe_insets(top_px: int, bottom_px: int) -> void:
+func apply_safe_insets(top_px: int, bottom_px: int, vp_width: float = 1080.0) -> void:
 	_ensure_ui()
 	if _modal_panel == null:
 		return
+	var half_w := minf(maxf(vp_width, 320.0) * 0.465, 504.0)
+	_modal_panel.anchor_left = 0.5
+	_modal_panel.anchor_right = 0.5
+	_modal_panel.offset_left = -half_w
+	_modal_panel.offset_right = half_w
 	_modal_panel.offset_top = maxf(0.0, float(top_px) - 36.0)
 	_modal_panel.offset_bottom = -maxf(0.0, float(bottom_px) - 32.0)
 

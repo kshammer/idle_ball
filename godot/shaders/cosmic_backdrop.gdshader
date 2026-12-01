@@ -7,6 +7,7 @@ uniform float biome_progress : hint_range(0.0, 1.0) = 0.0;
 uniform float ground_screens : hint_range(0.0, 20.0) = 0.0;
 uniform float parallax_scroll = 0.0;
 uniform float reduced_motion : hint_range(0.0, 1.0) = 0.0;
+uniform float viewport_aspect : hint_range(0.25, 4.0) = 0.5625;
 uniform int theme_id = 0;
 
 float hash21(vec2 p) {
@@ -122,10 +123,13 @@ void fragment() {
 	}
 
 	// 2. Calm Deep-Sky Starfield (ultra-gentle downward drift tied only to slow biome_progress)
+	float asp = max(viewport_aspect, 0.25);
+	float asp_scale = asp / 0.5625;
 	float star_mask = mix(1.0 - smoothstep(min(horizon_y, 1.0) - 0.20, min(horizon_y, 1.0) - 0.05, uv.y), 1.0, smoothstep(0.25, 0.55, bp));
 	float star_boost = 1.0 + deep_t * 0.85;
-	vec2 far_uv = vec2(uv.x, uv.y - bp * 0.12);
-	vec2 near_uv = vec2(uv.x, uv.y - bp * 0.24);
+	float star_x = (uv.x - 0.5) * asp_scale + 0.5;
+	vec2 far_uv = vec2(star_x, uv.y - bp * 0.12);
+	vec2 near_uv = vec2(star_x, uv.y - bp * 0.24);
 	float stars_far = star_layer(far_uv, 22.0, 0.92 - deep_t * 0.03, t, motion_scale);
 	float stars_near = star_layer(near_uv, 13.0, 0.945 - deep_t * 0.025, t * 1.05, motion_scale);
 	sky += vec3(0.64, 0.86, 0.94) * stars_far * 0.26 * star_boost * star_mask;
@@ -135,20 +139,20 @@ void fragment() {
 	float sun_fade = 1.0 - smoothstep(0.32, 0.68, bp);
 	if (sun_fade > 0.001) {
 		vec2 sun_center = vec2(0.5, 0.44 + smoothstep(0.05, 0.65, bp) * 0.26);
-		vec2 sun_delta = (uv - sun_center) * vec2(1.0, 1.65);
+		vec2 sun_delta = (uv - sun_center) * vec2(asp, 1.0);
 		float sun_d = length(sun_delta);
-		float sun_r = 0.23;
+		float sun_r = 0.138;
 
-		float sun_bloom = exp(-sun_d * sun_d * 9.5);
+		float sun_bloom = exp(-sun_d * sun_d * 27.0);
 		sky += t_sun_mid * sun_bloom * 0.20 * sun_fade;
 
-		float disc_edge = 1.0 - smoothstep(sun_r - 0.008, sun_r + 0.008, sun_d);
-		float sun_v = clamp((uv.y - (sun_center.y - sun_r / 1.65)) / ((2.0 * sun_r) / 1.65), 0.0, 1.0);
+		float disc_edge = 1.0 - smoothstep(sun_r - 0.005, sun_r + 0.005, sun_d);
+		float sun_v = clamp((uv.y - (sun_center.y - sun_r)) / (2.0 * sun_r), 0.0, 1.0);
 		vec3 sun_col = mix(t_sun_top, t_sun_mid, smoothstep(0.0, 0.52, sun_v));
 		sun_col = mix(sun_col, t_sun_bot, smoothstep(0.48, 1.0, sun_v));
 
 		float lower_half = smoothstep(sun_center.y, sun_center.y + 0.028, uv.y);
-		float lower_prog = clamp((uv.y - sun_center.y) / (sun_r / 1.65), 0.0, 1.0);
+		float lower_prog = clamp((uv.y - sun_center.y) / sun_r, 0.0, 1.0);
 		float stripe_phase = lower_prog * 4.2;
 		float stripe_f = fract(stripe_phase);
 		float stripe_dist = abs(stripe_f - 0.5);
@@ -167,7 +171,7 @@ void fragment() {
 	float cloud_vis = smoothstep(0.03, 0.16, bp) * (1.0 - smoothstep(0.32, 0.50, bp));
 	if (cloud_vis > 0.001) {
 		float cloud_drop = smoothstep(0.10, 0.48, bp) * 0.26;
-		float cx = uv.x * 3.2 + t_motion * 0.012;
+		float cx = (uv.x - 0.5) * asp_scale * 3.2 + 1.6 + t_motion * 0.012;
 		float hill_a = 0.036 * sin(cx * 2.1) + 0.022 * cos(cx * 3.7 + 1.2);
 		float hill_b = 0.026 * sin(cx * 2.9 - 0.8) + 0.016 * cos(cx * 5.1);
 		float cloud_top_a = 0.60 + cloud_drop + hill_a;
@@ -183,7 +187,7 @@ void fragment() {
 	float planet_vis = smoothstep(0.36, 0.56, bp) * (1.0 - smoothstep(0.84, 0.98, bp));
 	if (planet_vis > 0.001) {
 		vec2 p_center = vec2(0.5, 1.56 + smoothstep(0.50, 0.95, bp) * 0.18);
-		float p_dist = length((uv - p_center) * vec2(1.0, 1.15));
+		float p_dist = length((uv - p_center) * vec2(asp_scale, 1.15));
 		float p_r = 0.80;
 		float p_body = 1.0 - smoothstep(p_r - 0.012, p_r + 0.012, p_dist);
 		float p_rim = exp(-abs(p_dist - p_r) * 48.0);
@@ -195,14 +199,14 @@ void fragment() {
 	// Lunar Horizon Crescent (~5km+): calm pastel crescent moon in upper-left sky
 	float moon_vis = max(smoothstep(0.42, 0.62, bp), smoothstep(3.3, 4.2, zone_level) * 0.65);
 	if (moon_vis > 0.001) {
-		vec2 moon_c = vec2(0.20, 0.20 + smoothstep(0.55, 1.0, bp) * 0.08);
-		vec2 moon_d = (uv - moon_c) * vec2(1.0, 1.72);
+		vec2 moon_c = vec2(0.5 - 0.30 / max(asp_scale, 1.0), 0.20 + smoothstep(0.55, 1.0, bp) * 0.08);
+		vec2 moon_d = (uv - moon_c) * vec2(asp, 1.0);
 		float md = length(moon_d);
-		float cut_d = length(moon_d - vec2(0.026, -0.012));
-		float moon_body = 1.0 - smoothstep(0.052, 0.060, md);
-		float moon_cut = 1.0 - smoothstep(0.044, 0.056, cut_d);
+		float cut_d = length(moon_d - vec2(0.015, -0.007));
+		float moon_body = 1.0 - smoothstep(0.030, 0.035, md);
+		float moon_cut = 1.0 - smoothstep(0.0255, 0.0325, cut_d);
 		float crescent = clamp(moon_body - moon_cut * 0.88, 0.0, 1.0);
-		float moon_halo = exp(-md * md * 90.0) * 0.16;
+		float moon_halo = exp(-md * md * 270.0) * 0.16;
 		sky += vec3(0.76, 0.86, 0.98) * moon_halo * moon_vis;
 		sky = mix(sky, vec3(0.92, 0.90, 0.98), crescent * 0.52 * moon_vis);
 	}
@@ -210,18 +214,18 @@ void fragment() {
 	// Deep Space Ringed Gas Giant (~100km+): serene pastel ringed planet in upper-right cosmos
 	float giant_vis = smoothstep(0.64, 0.84, bp);
 	if (giant_vis > 0.001) {
-		vec2 gc = vec2(0.78, 0.26);
-		vec2 gd = (uv - gc) * vec2(1.0, 1.72);
+		vec2 gc = vec2(0.5 + 0.28 / max(asp_scale, 1.0), 0.26);
+		vec2 gd = (uv - gc) * vec2(asp, 1.0);
 		float g_dist = length(gd);
-		float g_disc = 1.0 - smoothstep(0.072, 0.080, g_dist);
-		vec3 g_col = mix(vec3(0.42, 0.22, 0.50), vec3(0.84, 0.54, 0.72), smoothstep(-0.07, 0.07, gd.x - gd.y * 0.5));
+		float g_disc = 1.0 - smoothstep(0.042, 0.0465, g_dist);
+		vec3 g_col = mix(vec3(0.42, 0.22, 0.50), vec3(0.84, 0.54, 0.72), smoothstep(-0.041, 0.041, gd.x - gd.y * 0.5));
 		// Tilted planetary ring
 		float ca = cos(0.32);
 		float sa = sin(0.32);
 		vec2 rd = vec2(gd.x * ca - gd.y * sa, (gd.x * sa + gd.y * ca) * 3.6);
 		float r_len = length(rd);
-		float ring_band = smoothstep(0.105, 0.118, r_len) * (1.0 - smoothstep(0.165, 0.180, r_len));
-		float ring_front = smoothstep(-0.02, 0.04, gd.y);
+		float ring_band = smoothstep(0.061, 0.0685, r_len) * (1.0 - smoothstep(0.096, 0.104, r_len));
+		float ring_front = smoothstep(-0.012, 0.023, gd.y);
 		sky = mix(sky, vec3(0.76, 0.84, 0.96), ring_band * (1.0 - g_disc) * 0.34 * giant_vis);
 		sky = mix(sky, g_col, g_disc * 0.58 * giant_vis);
 		sky = mix(sky, vec3(0.86, 0.78, 0.96), ring_band * g_disc * ring_front * 0.36 * giant_vis);
@@ -248,7 +252,7 @@ void fragment() {
 		vec3 ground = mix(ground_near, ground_far, smoothstep(0.0, 0.85, ground_t));
 
 		float z = 0.18 / ground_dy;
-		float gx = (uv.x - 0.5) * z * 2.4;
+		float gx = (uv.x - 0.5) * asp_scale * z * 2.4;
 		float gz = z;
 
 		float cell_x = abs(fract(gx - 0.5) - 0.5);
