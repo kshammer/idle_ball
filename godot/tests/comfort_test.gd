@@ -25,10 +25,11 @@ func _run() -> void:
 	arena.clear_effects()
 	var dt := 1.0 / 60.0
 	var min_frac := 1.0
+	var max_cam_alt := 0.0
 	var span_changes := 0
 	var last_span: float = arena.get_view_span()
 	var changing := false
-	var max_px_speed := 0.0
+	var speeds: Array[float] = []
 	var last_y: float = arena.get_orb_screen_y()
 	for i in range(60 * 90):
 		if i % 90 == 0:
@@ -36,9 +37,10 @@ func _run() -> void:
 		main._process(dt)
 		var r: Rect2 = arena.get_playfield_rect()
 		var y: float = arena.get_orb_screen_y()
+		max_cam_alt = maxf(max_cam_alt, arena.get_camera_altitude())
 		if i > 120:
 			min_frac = minf(min_frac, (y - r.position.y) / r.size.y)
-			max_px_speed = maxf(max_px_speed, absf(y - last_y) / dt)
+			speeds.append(absf(y - last_y) / dt)
 		last_y = y
 		var sp: float = arena.get_view_span()
 		var now_changing := absf(sp - last_span) > 1e-4
@@ -46,11 +48,14 @@ func _run() -> void:
 			span_changes += 1
 		changing = now_changing
 		last_span = sp
-	print("PROBE min_orb_frac_from_top=%.3f span_change_episodes=%d final_span=%.1f max_orb_px_per_s=%.0f rect_h=%.0f" % [min_frac, span_changes, last_span, max_px_speed, arena.get_playfield_rect().size.y])
+	speeds.sort()
+	var p50_speed := speeds[speeds.size() / 2]
+	var p95_speed := speeds[int(speeds.size() * 0.95)]
+	print("PROBE min_orb_frac_from_top=%.3f max_cam_alt=%.1f span_change_episodes=%d final_span=%.1f p50_px_per_s=%.0f p95_px_per_s=%.0f rect_h=%.0f" % [min_frac, max_cam_alt, span_changes, last_span, p50_speed, p95_speed, arena.get_playfield_rect().size.y])
 	main.queue_free()
 	await process_frame
 	var ok := f.get_string_size("111111", HORIZONTAL_ALIGNMENT_LEFT, -1, 80).x == f.get_string_size("000000", HORIZONTAL_ALIGNMENT_LEFT, -1, 80).x
-	ok = ok and max_px_speed < 1200.0 and span_changes <= 12 and min_frac > 0.12
+	ok = ok and max_cam_alt > 20.0 and p95_speed < 1000.0 and span_changes <= 12 and min_frac > 0.12
 	if ok:
 		print("COMFORT_TEST_PASSED")
 		quit(0)

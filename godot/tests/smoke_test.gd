@@ -591,8 +591,8 @@ func _run_tests() -> void:
 		main.queue_free()
 		return
 
-	# Now verify Steady-Window Ground-Anchored Anti-Nausea Camera:
-	# ground stays permanently anchored (_camera_alt_m == 0.0), span expands > 25m on high climb,
+	# Now verify Calm Sky-Follow Camera:
+	# camera follows orb smoothly up into the sky (_camera_alt_m > 10m),
 	# orb stays strictly inside playfield, and _view_span_m NEVER shrinks/pumps during descent!
 	var rocket_save := '{"version":5,"chamber_mode":"SkyClimb","energy":100000.0,"total_energy":100000.0,"total_bounces":20,"best_altitude":100.0,"run_best_altitude":100.0,"run_total_energy":100000.0,"trampoline":2,"tap_thrust":4,"pulse_charge":2,"impact_value":2,"auto_pulse":1,"booster_rocket":2,"stage_two_booster":0,"orbital_drones":0,"kinetic_capacitor":0,"stage_three_warp":0,"starlight_shards":0,"prestige_count":0,"warp_thrust":0,"starlight_yield":0,"hyper_core":0,"meteor_mastery":0,"auto_buyer":0,"ring_resonance":0,"auto_buyer_enabled":false,"active_core":"Pulse","perfect_bounces_total":0,"total_rings_collected":0,"best_streak":0,"best_meteor_mult":1.0,"unlocked_milestones":[],"completed_challenges":["afk_ascent"],"last_saved_unix_secs":0,"last_eps_snapshot":0.0}'
 	main_sim.load_json(rocket_save)
@@ -601,7 +601,8 @@ func _run_tests() -> void:
 		main._on_playfield_tapped()
 
 	var max_view_span := 0.0
-	var saw_high_span := false
+	var max_cam_alt := 0.0
+	var saw_sky_follow := false
 	var saw_descent_steady := false
 	for _f in range(240):
 		main._process(1.0 / 30.0)
@@ -610,16 +611,16 @@ func _run_tests() -> void:
 		if not _assert_true(orb_y > play_rect.position.y and orb_y < play_rect.end.y, "Expected orb_y (%f) strictly inside playfield [%f, %f]" % [orb_y, play_rect.position.y, play_rect.end.y]):
 			main.queue_free()
 			return
-		if not _assert_true(is_equal_approx(arena_view.get_camera_altitude(), 0.0), "Expected ground-anchored camera_altitude == 0.0, got %f" % arena_view.get_camera_altitude()):
-			main.queue_free()
-			return
+		var cam_alt := arena_view.get_camera_altitude()
+		if cam_alt > max_cam_alt:
+			max_cam_alt = cam_alt
+		if cam_alt > 10.0:
+			saw_sky_follow = true
 		var cur_span := arena_view.get_view_span()
 		if cur_span > max_view_span:
 			max_view_span = cur_span
-		if cur_span > 40.0:
-			saw_high_span = true
 		var cur_h: Dictionary = main_sim.get_hud_snapshot()
-		if saw_high_span and float(cur_h.get("velocity_y", 0.0)) < -1.0:
+		if saw_sky_follow and float(cur_h.get("velocity_y", 0.0)) < -1.0:
 			if not _assert_true(cur_span >= max_view_span - 0.001, "Expected view_span (%f) NOT to shrink/pump on descent (max was %f)" % [cur_span, max_view_span]):
 				main.queue_free()
 				return
@@ -627,7 +628,7 @@ func _run_tests() -> void:
 			break
 	await process_frame
 
-	if not _assert_true(saw_high_span, "Expected Steady-Window camera view_span > 40.0m during high rocket climb (got max %f)" % max_view_span):
+	if not _assert_true(saw_sky_follow, "Expected Calm Sky-Follow camera to climb > 10.0m during rocket climb (got max %f)" % max_cam_alt):
 		main.queue_free()
 		return
 	if not _assert_true(saw_descent_steady, "Expected to observe steady non-shrinking view_span during descent"):

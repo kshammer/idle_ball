@@ -14,19 +14,19 @@ const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
 const TRAMPOLINE_SAG_PX := 32.0
-const INITIAL_VIEW_SPAN_M := 36.0
-# Anti-nausea comfort framing: the ball only ever peaks around the middle of the
-# playfield (span = 2.2x predicted peak), so its on-screen sweep and eye-tracking speed
-# are roughly half of the old full-height arcs. Zoom changes happen in discrete,
-# eased log-space steps instead of continuous per-bounce breathing.
-const SPAN_HEADROOM := 2.2
-const SPAN_RETARGET_FRAC := 0.58
+const INITIAL_VIEW_SPAN_M := 20.0
+# Calm Sky-Follow Camera: follows the orb smoothly up into the sky (leaving the ground
+# behind so rings/gates scroll past without compressing the middle) while locking
+# _view_span_m per climb tier (~2.4 screens per arc) so zoom NEVER pumps on bounces.
+const CAM_TARGET_FRAC := 0.50
+const CAM_TOP_MARGIN_FRAC := 0.80
+const CAM_BOT_MARGIN_FRAC := 0.16
+const CAM_FOLLOW_RATE := 9.0
+const FOLLOW_SCREENS_PER_ARC := 1.75
+const BREAKOUT_SCREENS_LIMIT := 3.0
 const SPAN_TWEEN_SECS := 1.4
-const SPAN_LOW_ARCS_BEFORE_ZOOM_IN := 4
+const SPAN_LOW_ARCS_BEFORE_ZOOM_IN := 3
 const CALM_IDLE_SECS := 20.0
-const SIM_GRAVITY := 30.0
-const SIM_GRAVITY_REF_ALT := 110.0
-const SIM_GRAVITY_EXP := 0.70
 const ZONE_GATE_THRESHOLDS := [
 	{"alt": 50.0, "label": "▲ SUNSET CLOUDLINE • 50m", "color": Color(0.96, 0.72, 0.78, 1.0)},
 	{"alt": 250.0, "label": "▲ VIOLET STRATOSPHERE • 250m", "color": Color(0.78, 0.64, 0.98, 1.0)},
@@ -277,19 +277,25 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 			_comet_screen_pos = _compute_comet_pos(get_playfield_rect(), _comet_progress)
 
 	if dt > 0.0:
-		# Steady-Window Ground-Anchored Adaptive Camera (anti-nausea: zero bounce zoom pumping!)
-		# Ground is permanently anchored at the bottom (_camera_alt_m == 0.0).
+		# Calm Sky-Follow Camera: _view_span_m stays locked during each arc (zero zoom
+		# pumping or middle compression!), while _camera_alt_m glides up with the orb.
 		_current_arc_peak_m = maxf(_current_arc_peak_m, _altitude)
 		if _altitude <= 0.05 and _current_arc_peak_m > 0.5:
 			_recent_peak_m = _current_arc_peak_m
 			_current_arc_peak_m = 0.0
-			# Count consecutive much-lower arcs; only then allow one gentle zoom-in step.
-			if _recent_peak_m * SPAN_HEADROOM < _span_to * 0.45:
+			var desired_span := maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m / FOLLOW_SCREENS_PER_ARC)
+			if desired_span > _span_to * 1.15:
+				_start_span_tween(desired_span)
+				_low_arc_count = 0
+			elif desired_span < _span_to * 0.45:
 				_low_arc_count += 1
+				if _low_arc_count >= SPAN_LOW_ARCS_BEFORE_ZOOM_IN:
+					_start_span_tween(desired_span)
+					_low_arc_count = 0
 			else:
 				_low_arc_count = 0
 
-		_update_stepped_view_span(dt)
+		_update_sky_follow_camera(dt)
 
 		# Soften every landing: low-pass the trampoline dip / squash so contact reads as a
 		# gentle ~150ms cushion instead of a sharp 68ms snap (anti-jolt, anti-headache).
@@ -332,36 +338,20 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 	queue_redraw()
 
 
-func _predict_arc_peak() -> float:
-	# Closed-form-ish ballistic peak under the sim's arc gravity g(H) (fixed-point solve).
-	if _velocity_y <= 0.0:
-		return _altitude
-	var v2 := _velocity_y * _velocity_y
-	var h := _altitude + v2 / (2.0 * SIM_GRAVITY)
-	for _i in range(8):
-		var g := SIM_GRAVITY * (1.0 + pow(maxf(h, 0.0) / SIM_GRAVITY_REF_ALT, SIM_GRAVITY_EXP))
-		h = _altitude + v2 / (2.0 * g)
-	return maxf(h, _altitude)
-
-
 func _start_span_tween(target: float) -> void:
 	_span_from = _view_span_m
 	_span_to = maxf(INITIAL_VIEW_SPAN_M, target)
 	_span_tween_t = 0.0
 
 
-func _update_stepped_view_span(dt: float) -> void:
-	var predicted := _predict_arc_peak()
-	var needed := maxf(INITIAL_VIEW_SPAN_M, predicted * SPAN_HEADROOM)
-	var tween_done := _span_tween_t >= 1.0
-
-	if predicted > _span_to * SPAN_RETARGET_FRAC and (tween_done or needed > _span_to * 1.6):
-		# Zoom out one calm step, with extra headroom so it rarely needs to repeat.
-		_start_span_tween(needed * 1.15)
-		_low_arc_count = 0
-	elif tween_done and _low_arc_count >= SPAN_LOW_ARCS_BEFORE_ZOOM_IN and _altitude <= 0.05:
-		_start_span_tween(maxf(INITIAL_VIEW_SPAN_M, _recent_peak_m * SPAN_HEADROOM * 1.15))
-		_low_arc_count = 0
+func _update_sky_follow_camera(dt: float) -> void:
+	# Only widen scale mid-flight on a huge breakout climb (>3.8 screens) so scroll speed
+	# stays calm and readable; NEVER shrink _view_span_m while airborne (zero zoom-pumping!).
+	if _altitude > _span_to * BREAKOUT_SCREENS_LIMIT:
+		var breakout_span := maxf(INITIAL_VIEW_SPAN_M, _altitude / 3.0)
+		if _span_tween_t >= 1.0 or breakout_span > _span_to * 1.4:
+			_start_span_tween(breakout_span)
+			_low_arc_count = 0
 
 	if _span_tween_t < 1.0:
 		_span_tween_t = minf(1.0, _span_tween_t + dt / SPAN_TWEEN_SECS)
@@ -369,14 +359,17 @@ func _update_stepped_view_span(dt: float) -> void:
 		_view_span_m = exp(lerpf(log(maxf(_span_from, 1.0)), log(maxf(_span_to, 1.0)), s))
 	else:
 		_view_span_m = _span_to
-
-	# Hard safety floor (only matters for extreme rocket bursts): never let the orb leave the frame.
-	if _altitude * 1.18 > _view_span_m:
-		_view_span_m = _altitude * 1.18
-		_span_from = _view_span_m
-		_span_to = maxf(_span_to, _view_span_m)
 	_envelope_alt_m = _view_span_m
-	_camera_alt_m = 0.0
+
+	# Smoothly glide the camera upward with the orb once it passes ~52% playfield height,
+	# keeping the orb comfortably centered while rings/gates scroll cleanly past.
+	var target_cam := maxf(0.0, _altitude - CAM_TARGET_FRAC * _view_span_m)
+	var cam_blend := 1.0 - exp(-CAM_FOLLOW_RATE * dt)
+	_camera_alt_m = lerpf(_camera_alt_m, target_cam, cam_blend)
+
+	var min_cam := maxf(0.0, _altitude - CAM_TOP_MARGIN_FRAC * _view_span_m)
+	var max_cam := maxf(0.0, _altitude - CAM_BOT_MARGIN_FRAC * _view_span_m)
+	_camera_alt_m = clampf(_camera_alt_m, min_cam, max_cam)
 
 
 func add_pulse(pulse: Dictionary) -> void:
@@ -869,7 +862,7 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 				draw_line(
 					Vector2(right_x - tick_len, y),
 					Vector2(right_x, y),
-					Color(0.56, 0.80, 0.88, 0.36 * alpha),
+					Color(0.56, 0.80, 0.88, 0.26 * alpha),
 					1.8 if is_major else 1.2,
 					true
 				)
@@ -883,7 +876,7 @@ func _draw_altitude_ruler(rect: Rect2, cx: float, font: Font, min_dim: float) ->
 						HORIZONTAL_ALIGNMENT_LEFT,
 						-1,
 						label_size,
-						Color(0.80, 0.88, 0.96, 0.68 * alpha)
+						Color(0.80, 0.88, 0.96, 0.58 * alpha)
 					)
 		alt += draw_step
 
