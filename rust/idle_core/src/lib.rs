@@ -30,12 +30,12 @@ pub use endgame::{
 };
 pub use format::{format_altitude, format_number, format_rate};
 pub use physics::{
-    AURORA_UPDRAFT_BANDS, ChamberMode, GRAVITY, GRAVITY_SCALE_EXPONENT, GRAVITY_SCALE_REF_ALTITUDE,
-    LandingEvent, OrbState, PERFECT_PRE_IMPACT_BUFFER_SEC, PERFECT_RELEASE_GRACE_SEC, PeakEvent,
-    PulseEvent, RingCollectEvent, SKY_RING_ALTITUDES, SkyRingView, StepOutput,
-    TRAMPOLINE_CONTACT_DURATION, UpdraftEvent, ZoneUnlockEvent, arc_gravity_for_peak,
-    is_prism_ring_index, launch_speed_for_peak_altitude, peak_altitude_for_launch_speed,
-    updraft_band_at,
+    AURORA_UPDRAFT_BANDS, ChamberMode, DESCENT_GRAVITY_MULTIPLIER, GRAVITY, GRAVITY_SCALE_EXPONENT,
+    GRAVITY_SCALE_REF_ALTITUDE, LandingEvent, OrbState, PERFECT_PRE_IMPACT_BUFFER_SEC,
+    PERFECT_RELEASE_GRACE_SEC, PeakEvent, PulseEvent, RingCollectEvent, SKY_RING_ALTITUDES,
+    SkyRingView, StepOutput, TRAMPOLINE_CONTACT_DURATION, UpdraftEvent, ZoneUnlockEvent,
+    arc_gravity_for_peak, is_prism_ring_index, launch_speed_for_peak_altitude,
+    peak_altitude_for_launch_speed, updraft_band_at,
 };
 pub use research::{
     ActiveResearch, COMET_DURATION_SECS, COSMIC_EVENT_WINDOW_SECS, CometCollectEvent,
@@ -617,7 +617,7 @@ impl Simulation {
                 .active_challenge
                 .map_or(1.0, ChallengeId::gravity_multiplier)
                 .max(1.0);
-            let g = self.arc_gravity.max(GRAVITY) * gravity_mult;
+            let g = self.arc_gravity.max(GRAVITY) * gravity_mult * DESCENT_GRAVITY_MULTIPLIER;
             let disc = (v_down * v_down + 2.0 * g * self.orb.altitude).max(0.0);
             ((-v_down + disc.sqrt()) / g) as f32
         } else {

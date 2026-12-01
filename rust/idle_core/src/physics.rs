@@ -14,6 +14,9 @@ use crate::research::CometCollectEvent;
 
 /// Base downward gravitational acceleration in meters per second squared.
 pub const GRAVITY: f64 = 30.0;
+/// Asymmetric descent gravity multiplier applied while falling (`velocity_y <= 0.0`) so drops feel
+/// snappy and weighty (1.5x faster fall) without changing climb peak heights or progression balance.
+pub const DESCENT_GRAVITY_MULTIPLIER: f64 = 2.25;
 /// Reference peak altitude (meters) where atmospheric/gravity resistance begins scaling `arc_gravity`.
 pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 110.0;
 /// Sub-linear exponent (`0.70`) creating tangible altitude resistance cliffs between tiers while keeping km+ arcs brisk.
@@ -606,7 +609,9 @@ pub(crate) fn step_sky_climb(
 
             let g = (*rt.arc_gravity).max(GRAVITY) * params.gravity_multiplier.max(1.0);
             let climbing_in_updraft = prev_vy > 0.0 && updraft_band_at(orb.altitude).is_some();
-            let g_eff = if climbing_in_updraft {
+            let g_eff = if prev_vy <= 0.0 {
+                g * DESCENT_GRAVITY_MULTIPLIER
+            } else if climbing_in_updraft {
                 g * (1.0 - params.updraft_lift_frac.clamp(0.0, 0.85))
             } else {
                 g
@@ -622,8 +627,8 @@ pub(crate) fn step_sky_climb(
             }
             relax_squash_toward(orb, 1.0, step_dt as f32);
 
-            if orb.velocity_y < -22.0 {
-                let target = ((-orb.velocity_y - 22.0) / 75.0).clamp(0.0, 1.0) as f32;
+            if orb.velocity_y < -28.0 {
+                let target = ((-orb.velocity_y - 28.0) / 105.0).clamp(0.0, 1.0) as f32;
                 let blend = 1.0 - (-10.0 * step_dt as f32).exp();
                 orb.meteor_intensity += (target - orb.meteor_intensity) * blend;
                 *rt.peak_meteor_intensity = (*rt.peak_meteor_intensity).max(orb.meteor_intensity);
@@ -754,7 +759,7 @@ pub(crate) fn step_sky_climb(
                         } else {
                             arc_gravity_for_peak(retained_height)
                         };
-                        let dip_amp = ((impact_speed / 42.0).powf(0.50) as f32).clamp(0.36, 1.12);
+                        let dip_amp = ((impact_speed / 58.0).powf(0.50) as f32).clamp(0.36, 1.12);
                         *rt.contact = TrampolineContactState {
                             elapsed: 0.0,
                             duration: TRAMPOLINE_CONTACT_DURATION,
