@@ -21,8 +21,11 @@ pub const DESCENT_GRAVITY_MULTIPLIER: f64 = 2.25;
 pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 110.0;
 /// Sub-linear exponent (`0.70`) creating tangible altitude resistance cliffs between tiers while keeping km+ arcs brisk.
 pub const GRAVITY_SCALE_EXPONENT: f64 = 0.70;
-/// Duration (seconds) of the coupled harmonic trampoline compression-and-launch contact (~4 frames at 60fps).
-pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.068;
+/// Base duration (seconds) of the coupled harmonic trampoline compression-and-launch contact.
+/// Scales smoothly up to `TRAMPOLINE_MAX_CONTACT_DURATION` on faster impacts for deep elastic stretch.
+pub const TRAMPOLINE_CONTACT_DURATION: f32 = 0.085;
+/// Maximum coupled contact duration (seconds) on high-speed impacts.
+pub const TRAMPOLINE_MAX_CONTACT_DURATION: f32 = 0.148;
 /// Post-release grace window (seconds) where tapping right off the trampoline still scores a Perfect Bounce.
 pub const PERFECT_RELEASE_GRACE_SEC: f32 = 0.140;
 /// Pre-impact input buffer window (seconds) where tapping just before trampoline touchdown arms an automatic Perfect Bounce.
@@ -116,8 +119,8 @@ pub fn peak_altitude_for_launch_speed(launch_speed: f64) -> f64 {
 }
 
 const MAX_GRAVITY_SUBSTEP: f64 = 1.0 / 120.0;
-const SPRING_STIFFNESS: f32 = 340.0;
-const SPRING_DAMPING: f32 = 12.0;
+const SPRING_STIFFNESS: f32 = 230.0;
+const SPRING_DAMPING: f32 = 7.2;
 const MAX_SPRING_SUBSTEP: f32 = 0.005;
 const MIN_REBOUND_HEIGHT_M: f64 = 0.45;
 const FLOOR_NATURAL_BOUNCE_RETENTION: f64 = 0.22;
@@ -372,7 +375,7 @@ pub(crate) fn release_trampoline_contact(
     orb.squash_x = if perfect_boost { 0.62 } else { 0.68 };
 
     *trampoline_flex = 0.0;
-    *trampoline_flex_vel = -released.dip_amp * (if perfect_boost { 18.0 } else { 14.0 });
+    *trampoline_flex_vel = -released.dip_amp * (if perfect_boost { 21.0 } else { 16.5 });
 
     let mut rocket_ignited = false;
     if released.ignite_rocket && released.rocket_burn_duration > 0.0 {
@@ -761,10 +764,17 @@ pub(crate) fn step_sky_climb(
                         } else {
                             arc_gravity_for_peak(retained_height)
                         };
-                        let dip_amp = ((impact_speed / 58.0).powf(0.50) as f32).clamp(0.36, 1.12);
+                        // Speed-scaled elastic trampoline depth & dwell: faster hits stretch much
+                        // deeper and hold slightly longer before catapulting upward with a spring twang.
+                        let speed_norm = (impact_speed / 28.0).max(0.0).ln_1p();
+                        let dip_amp = (0.38 + 0.50 * speed_norm as f32).clamp(0.38, 1.65);
+                        let stretch_t = ((dip_amp - 0.38) / (1.65 - 0.38)).clamp(0.0, 1.0);
+                        let contact_duration = TRAMPOLINE_CONTACT_DURATION
+                            + stretch_t
+                                * (TRAMPOLINE_MAX_CONTACT_DURATION - TRAMPOLINE_CONTACT_DURATION);
                         *rt.contact = TrampolineContactState {
                             elapsed: 0.0,
-                            duration: TRAMPOLINE_CONTACT_DURATION,
+                            duration: contact_duration,
                             dip_amp,
                             launch_vy,
                             launch_gravity: launch_g,

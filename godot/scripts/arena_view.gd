@@ -13,7 +13,7 @@ const MAX_LANDING_RIPPLES := 16
 const MAX_PEAK_BANNERS := 10
 const MAX_POPUPS := 24
 const TRAMPOLINE_SEGMENTS := 24
-const TRAMPOLINE_SAG_PX := 32.0
+const TRAMPOLINE_SAG_PX := 58.0
 const INITIAL_VIEW_SPAN_M := 20.0
 # Calm Sky-Follow Camera: follows the orb smoothly up into the sky (leaving the ground
 # behind so rings/gates scroll past without compressing the middle) while locking
@@ -186,7 +186,7 @@ func get_orb_screen_y() -> float:
 	var rect := get_playfield_rect()
 	var min_dim := minf(rect.size.x, rect.size.y)
 	var orb_r := clampf(min_dim * 0.040, 16.0, 34.0)
-	var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var contact_sag_px := clampf(_contact_vis, 0.0, 1.70) * TRAMPOLINE_SAG_PX
 	var sx := _squash_vis
 	var sy := 1.0 / sx
 	return _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy
@@ -297,15 +297,15 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 
 		_update_sky_follow_camera(dt)
 
-		# Soften every landing: low-pass the trampoline dip / squash so contact reads as a
-		# gentle ~150ms cushion instead of a sharp 68ms snap (anti-jolt, anti-headache).
-		var soft_k := 1.0 - exp(-(9.0 if _reduced_motion else 14.0) * dt)
-		_contact_vis = lerpf(_contact_vis, _trampoline_contact, soft_k)
-		_flex_vis = lerpf(_flex_vis, _trampoline_flex, soft_k)
-		var squash_target := clampf(_squash_x, 0.90, 1.12)
+		# Coupled 1:1 elastic trampoline stretch (the Rust physics contact already uses a
+		# smooth 85-148ms speed-scaled half-sine + damped spring ring-out so the band stays
+		# glued to the orb without jarring jolts).
+		_contact_vis = _trampoline_contact
+		_flex_vis = _trampoline_flex
+		var squash_target := clampf(_squash_x, 0.86, 1.18)
 		if _reduced_motion:
-			squash_target = clampf(_squash_x, 0.96, 1.04)
-		_squash_vis = lerpf(_squash_vis, squash_target, 1.0 - exp(-12.0 * dt))
+			squash_target = clampf(_squash_x, 0.92, 1.10)
+		_squash_vis = lerpf(_squash_vis, squash_target, 1.0 - exp(-14.0 * dt))
 
 		# Idle Calm: after CALM_IDLE_SECS without a tap, ease decorative motion & glow down.
 		_idle_secs += dt
@@ -324,7 +324,7 @@ func update_state(hud: Dictionary, dt: float, sky_rings: Array = []) -> void:
 
 		var sx := _squash_vis
 		var sy := 1.0 / sx
-		var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+		var contact_sag_px := clampf(_contact_vis, 0.0, 1.70) * TRAMPOLINE_SAG_PX
 		_trail_alts.append({
 			"alt": _altitude,
 			"sag_px": contact_sag_px,
@@ -767,7 +767,7 @@ func _draw() -> void:
 
 	# 3. Floor / Flexing Vapor Trampoline at altitude = 0.0
 	var ground_y := _alt_to_y(rect, 0.0)
-	var contact_sag_px := clampf(_contact_vis, 0.0, 1.50) * TRAMPOLINE_SAG_PX
+	var contact_sag_px := clampf(_contact_vis, 0.0, 1.70) * TRAMPOLINE_SAG_PX
 	var sx := _squash_vis
 	var sy := 1.0 / sx
 	var orb_center := Vector2(cx, _alt_to_y(rect, _altitude) + contact_sag_px - orb_r * sy)
@@ -1063,17 +1063,20 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 	var left_x := rect.position.x + rect.size.x * 0.14
 	var right_x := rect.position.x + rect.size.x * 0.86
 	var post_h := clampf(rect.size.y * 0.068, 64.0, 96.0)
-	var left_top := Vector2(left_x, ground_y)
-	var right_top := Vector2(right_x, ground_y)
+	var stretch_amt := clampf(_flex_vis, 0.0, 1.70)
+	var post_pull := stretch_amt * 6.5
+	var left_top := Vector2(left_x + post_pull, ground_y + stretch_amt * 2.5)
+	var right_top := Vector2(right_x - post_pull, ground_y + stretch_amt * 2.5)
 	var left_base := Vector2(left_x, ground_y + post_h)
 	var right_base := Vector2(right_x, ground_y + post_h)
 	var impact := _floor_impact_glow
 
 	# During coupled contact _trampoline_flex == _trampoline_contact so the band midpoint stays
 	# glued 1:1 to orb_bottom_y; after launch, clamp upward ring-out so it never pokes through the orb.
-	var raw_sag_px := clampf(_flex_vis, -0.12, 1.50) * TRAMPOLINE_SAG_PX
+	var raw_sag_px := clampf(_flex_vis, -0.42, 1.70) * TRAMPOLINE_SAG_PX
 	var sag_px := maxf(raw_sag_px, orb_bottom_y - ground_y) if raw_sag_px < 0.0 else raw_sag_px
-	var ctrl := Vector2((left_x + right_x) * 0.5, ground_y + sag_px * 2.0)
+	var mid_anchor_y := left_top.y
+	var ctrl := Vector2((left_top.x + right_top.x) * 0.5, mid_anchor_y + (ground_y + sag_px - mid_anchor_y) * 2.0)
 
 	var curve_pts := PackedVector2Array()
 	for i in range(TRAMPOLINE_SEGMENTS + 1):
@@ -1082,11 +1085,12 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 		var pt := (omt * omt) * left_top + (2.0 * omt * t) * ctrl + (t * t) * right_top
 		curve_pts.append(pt)
 
-	# Soft dusty-rose to seafoam translucent energy fill beneath elastic band
+	# Soft dusty-rose to seafoam translucent energy fill beneath elastic band (warms on deep stretch)
+	var tension_t := clampf((stretch_amt - 0.35) / 1.15, 0.0, 1.0)
 	var poly := PackedVector2Array()
 	var poly_colors := PackedColorArray()
-	var sheen_alpha := 0.10 + 0.10 * impact + 0.05 * clampf(absf(_flex_vis), 0.0, 1.0)
-	var top_fill := Color(0.88, 0.44, 0.72, sheen_alpha)
+	var sheen_alpha := 0.10 + 0.10 * impact + 0.12 * tension_t
+	var top_fill := Color(0.88, 0.44, 0.72, sheen_alpha).lerp(Color(0.96, 0.74, 0.52, sheen_alpha), tension_t * 0.55)
 	var bot_fill := Color(0.44, 0.84, 0.92, sheen_alpha * 0.35)
 	for pt in curve_pts:
 		poly.append(pt)
@@ -1097,24 +1101,25 @@ func _draw_vapor_trampoline(rect: Rect2, ground_y: float, orb_bottom_y: float) -
 	poly_colors.append(bot_fill)
 	draw_polygon(poly, poly_colors)
 
-	# Soft pastel rose-lavender anchor posts with coil rings
+	# Soft pastel rose-lavender anchor posts with coil rings (subtle inward elastic flex)
 	for leg in [[left_top, left_base], [right_top, right_base]]:
 		var a: Vector2 = leg[0]
 		var b: Vector2 = leg[1]
-		draw_line(a, b, Color(0.88, 0.46, 0.74, 0.22 + 0.18 * impact), 10.0, true)
+		draw_line(a, b, Color(0.88, 0.46, 0.74, 0.22 + 0.18 * impact + 0.12 * tension_t), 10.0, true)
 		draw_line(a, b, Color(0.92, 0.66, 0.84, 0.80), 2.8, true)
 		for ring_frac in [0.28, 0.54, 0.80]:
-			var ring_y := lerpf(a.y, b.y, ring_frac)
-			draw_line(Vector2(a.x - 5.5, ring_y), Vector2(a.x + 5.5, ring_y), Color(0.88, 0.48, 0.74, 0.72), 2.0, true)
-		draw_circle(a, 6.5, Color(0.46, 0.86, 0.92, 0.32 + 0.20 * impact))
+			var ring_p := a.lerp(b, ring_frac)
+			draw_line(Vector2(ring_p.x - 5.5, ring_p.y), Vector2(ring_p.x + 5.5, ring_p.y), Color(0.88, 0.48, 0.74, 0.72), 2.0, true)
+		draw_circle(a, 6.5 + 1.5 * tension_t, Color(0.46, 0.86, 0.92, 0.32 + 0.20 * impact + 0.14 * tension_t))
 		draw_circle(a, 3.0, Color(0.94, 0.98, 0.99, 0.90))
 		draw_circle(b, 4.5, Color(0.88, 0.46, 0.74, 0.62))
 
-	# 24-segment glowing pastel aqua/rose Bezier elastic band (soft gold shimmer during Perfect Bounce window)
-	var mid_band_col := Color(0.98, 0.84, 0.50, 0.78) if _trampoline_perfect_window else Color(0.46, 0.86, 0.92, 0.58 + 0.18 * impact)
-	var outer_band_col := Color(0.96, 0.74, 0.42, 0.34) if _trampoline_perfect_window else Color(0.88, 0.44, 0.72, 0.20 + 0.16 * impact)
-	draw_polyline(curve_pts, outer_band_col, 15.0, true)
-	draw_polyline(curve_pts, mid_band_col, 6.5, true)
+	# 24-segment glowing pastel aqua/rose Bezier elastic band (warms under high-speed tension)
+	var band_aqua := Color(0.46, 0.86, 0.92, 0.58 + 0.18 * impact).lerp(Color(0.96, 0.76, 0.56, 0.78), tension_t * 0.60)
+	var mid_band_col := Color(0.98, 0.84, 0.50, 0.80) if _trampoline_perfect_window else band_aqua
+	var outer_band_col := Color(0.96, 0.74, 0.42, 0.34) if _trampoline_perfect_window else Color(0.88, 0.44, 0.72, 0.20 + 0.16 * impact + 0.14 * tension_t)
+	draw_polyline(curve_pts, outer_band_col, 15.0 + 3.5 * tension_t, true)
+	draw_polyline(curve_pts, mid_band_col, 6.5 + 1.5 * tension_t, true)
 	draw_polyline(curve_pts, Color(0.92, 0.97, 0.99, 0.86 + 0.08 * impact), 2.4, true)
 
 
