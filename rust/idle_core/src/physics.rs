@@ -13,10 +13,11 @@ use crate::endgame::ChallengeCompleteEvent;
 use crate::research::CometCollectEvent;
 
 /// Base downward gravitational acceleration in meters per second squared.
-pub const GRAVITY: f64 = 30.0;
-/// Asymmetric descent gravity multiplier applied while falling (`velocity_y <= 0.0`) so drops feel
-/// snappy and weighty (1.5x faster fall) without changing climb peak heights or progression balance.
-pub const DESCENT_GRAVITY_MULTIPLIER: f64 = 2.25;
+/// Tuned brisk (55.5 m/s^2) and symmetric so both falling and trampoline launch feel fast,
+/// matched, and energetic without uneven sluggish rebounds.
+pub const GRAVITY: f64 = 55.5;
+/// Symmetric descent gravity multiplier (`1.0`) so impact speed and rebound launch speed match cleanly.
+pub const DESCENT_GRAVITY_MULTIPLIER: f64 = 1.0;
 /// Reference peak altitude (meters) where atmospheric/gravity resistance begins scaling `arc_gravity`.
 pub const GRAVITY_SCALE_REF_ALTITUDE: f64 = 110.0;
 /// Sub-linear exponent (`0.70`) creating tangible altitude resistance cliffs between tiers while keeping km+ arcs brisk.
