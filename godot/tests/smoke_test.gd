@@ -769,6 +769,70 @@ func _run_tests() -> void:
 		return
 	main_sim.exit_challenge()
 
+	# Smoke Check 7: SmoothScrollContainer — clicks never scroll and drags stop immediately on release
+	root.size = Vector2i(540, 960)
+	main.open_store()
+	store_win.set_tab("upgrades")
+	store_win.set_upgrade_filter("all")
+	main._refresh_ui()
+	await process_frame
+	await process_frame
+	var up_scroll: ScrollContainer = store_win.find_child("UpgradeScroll", true, false) as ScrollContainer
+	if not _assert_true(up_scroll != null, "Expected UpgradeScroll in StoreWindow"):
+		main.queue_free()
+		return
+	var s_rect := up_scroll.get_global_rect()
+	var s_xform := root.get_final_transform()
+	var p_click := s_xform * (s_rect.position + Vector2(s_rect.size.x * 0.35, 220.0))
+	up_scroll.scroll_vertical = 0
+	await process_frame
+	# Click with 4px micro-jitter -> must stay at 0 both at release and 15 frames later
+	var mb_d := InputEventMouseButton.new()
+	mb_d.button_index = MOUSE_BUTTON_LEFT
+	mb_d.pressed = true
+	mb_d.position = p_click
+	mb_d.global_position = p_click
+	Input.parse_input_event(mb_d)
+	await process_frame
+	var mm_j := InputEventMouseMotion.new()
+	mm_j.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mm_j.position = p_click + Vector2(0, -4.0)
+	mm_j.global_position = mm_j.position
+	mm_j.relative = Vector2(0, -4.0)
+	Input.parse_input_event(mm_j)
+	await process_frame
+	var mb_u := InputEventMouseButton.new()
+	mb_u.button_index = MOUSE_BUTTON_LEFT
+	mb_u.pressed = false
+	mb_u.position = p_click + Vector2(0, -4.0)
+	mb_u.global_position = mb_u.position
+	Input.parse_input_event(mb_u)
+	for _sf in range(15):
+		await process_frame
+	if not _assert_true(up_scroll.scroll_vertical == 0, "Expected 0 scroll after click+jitter, got %d" % up_scroll.scroll_vertical):
+		main.queue_free()
+		return
+	# Deliberate drag 50px -> scrolls directly and stops dead on release (0 post-release drift)
+	Input.parse_input_event(mb_d)
+	await process_frame
+	var mm_drag := InputEventMouseMotion.new()
+	mm_drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mm_drag.position = p_click + Vector2(0, -50.0)
+	mm_drag.global_position = mm_drag.position
+	mm_drag.relative = Vector2(0, -50.0)
+	Input.parse_input_event(mm_drag)
+	await process_frame
+	var scroll_at_drag := up_scroll.scroll_vertical
+	mb_u.position = p_click + Vector2(0, -50.0)
+	mb_u.global_position = mb_u.position
+	Input.parse_input_event(mb_u)
+	for _sf in range(15):
+		await process_frame
+	if not _assert_true(scroll_at_drag > 0 and up_scroll.scroll_vertical == scroll_at_drag, "Expected drag to scroll (%d) and stop cleanly on release (got %d)" % [scroll_at_drag, up_scroll.scroll_vertical]):
+		main.queue_free()
+		return
+	main.close_store()
+
 	main.queue_free()
 	await process_frame
 

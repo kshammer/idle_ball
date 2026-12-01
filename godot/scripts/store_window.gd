@@ -22,6 +22,7 @@ signal filter_changed()
 signal closed()
 
 const UIStyle := preload("res://scripts/ui_style.gd")
+const SmoothScroll := preload("res://scripts/smooth_scroll_container.gd")
 const UPGRADE_FILTER_KEYS := ["all", "affordable", "flight", "rockets", "idle"]
 const FILTER_FLIGHT_KEYS := ["tap_thrust", "pulse_charge", "trampoline", "kinetic_capacitor"]
 const FILTER_ROCKETS_KEYS := ["booster_rocket", "stage_two_booster", "stage_three_warp"]
@@ -431,7 +432,7 @@ func _ensure_ui() -> void:
 		filter_row.add_child(f_btn)
 		_filter_buttons[f_key] = f_btn
 
-	_upgrades_pane = ScrollContainer.new()
+	_upgrades_pane = SmoothScroll.new()
 	_upgrades_pane.name = "UpgradeScroll"
 	_upgrades_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_upgrades_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -462,7 +463,7 @@ func _ensure_ui() -> void:
 	_sync_card_count(10)
 
 	# LAB pane: Daily Resonance + Overdrive Boost + 10 Real-Time Research Lab projects
-	_lab_pane = ScrollContainer.new()
+	_lab_pane = SmoothScroll.new()
 	_lab_pane.name = "LabScroll"
 	_lab_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_lab_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -521,7 +522,7 @@ func _ensure_ui() -> void:
 	_lab_vbox.add_child(_lab_empty_label)
 
 	# PRESTIGE pane: Horizon Shift Card + Permanent Starlight UpgradeCards + Constellations + Cosmic Fold
-	_prestige_pane = ScrollContainer.new()
+	_prestige_pane = SmoothScroll.new()
 	_prestige_pane.name = "PrestigeScroll"
 	_prestige_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_prestige_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -566,7 +567,7 @@ func _ensure_ui() -> void:
 	_sync_void_relic_card_count(4)
 
 	# GOALS pane: Cosmic Bounties + 5-Stage Astral Beacon + 6 Cosmic Challenges + 10 Permanent Milestones
-	_milestones_pane = ScrollContainer.new()
+	_milestones_pane = SmoothScroll.new()
 	_milestones_pane.name = "MilestonesScroll"
 	_milestones_pane.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_milestones_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL

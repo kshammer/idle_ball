@@ -16,6 +16,7 @@ signal save_import_requested(code: String)
 signal closed()
 
 const UIStyle := preload("res://scripts/ui_style.gd")
+const SmoothScroll := preload("res://scripts/smooth_scroll_container.gd")
 const THEME_NAMES := ["TWILIGHT", "SAKURA", "MINT", "AMBER"]
 const SYNTH_NAMES := ["VAPOR SINE", "LO-FI RHODES", "DREAM PAD"]
 
@@ -150,7 +151,7 @@ func _ensure_ui() -> void:
 
 	_rebuild_pill_styles(pal)
 
-	var scroll := ScrollContainer.new()
+	var scroll: ScrollContainer = SmoothScroll.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
